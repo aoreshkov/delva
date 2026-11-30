@@ -45,6 +45,7 @@ class EngineScenarioTest {
                 val page = result.nextPage()!!
                 assertEquals(listOf(1L), page.hits.map { it.node.docId.raw })
                 assertEquals(null, page.cursor)
+                assertEquals("SearchPage(1 hits)", page.toString())
                 assertEquals(1, result.executor.stats.runsOpened, "one group")
                 assertEquals(0, result.executor.entriesDecoded, "no entries decoded")
             }
@@ -52,6 +53,10 @@ class EngineScenarioTest {
             containing.use { result ->
                 val pages = generateSequence { result.nextPage() }.toList()
                 assertEquals(listOf(7_000, 7_000, 6_000), pages.map { it.hits.size })
+                assertEquals(
+                    listOf("SearchPage(7000 hits, more)", "SearchPage(7000 hits, more)", "SearchPage(6000 hits)"),
+                    pages.map { it.toString() },
+                )
                 val pres = pages.flatMap { p -> p.hits.map { it.node.nodePre } }
                 assertEquals(pres.sorted(), pres)
                 assertEquals("""{"k":"hot","n":20000}""", pages.last().hits.last().readJsonAsString())

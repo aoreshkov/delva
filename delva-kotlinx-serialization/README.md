@@ -1,7 +1,7 @@
 # delva-kotlinx-serialization
 
-Stores `@Serializable` values in a Delva store and reads hits and selected nodes back as them, with the `Json`
-configuration you pass (`Json` by default).
+Stores `@Serializable` values in a Delva store and reads hits, vector search hits and selected nodes back as them,
+with the `Json` configuration you pass (`Json` by default).
 
 ```kotlin
 dependencies {

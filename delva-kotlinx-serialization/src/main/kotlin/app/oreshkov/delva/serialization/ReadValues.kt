@@ -1,8 +1,10 @@
 package app.oreshkov.delva.serialization
 
+import app.oreshkov.delva.ExperimentalDelvaApi
 import app.oreshkov.delva.JsonQueryValue
 import app.oreshkov.delva.SearchHit
 import app.oreshkov.delva.SelectedNode
+import app.oreshkov.delva.VectorHit
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -28,6 +30,15 @@ public fun <T> SelectedNode.decode(deserializer: DeserializationStrategy<T>, jso
 
 /** [decode] with the serializer [json]'s module has for [T]. */
 public inline fun <reified T> SelectedNode.decode(json: Json = Json): T = decode(json.serializersModule.serializer<T>(), json)
+
+/** The hit's document decoded by [deserializer] with [json], as [SearchHit.decode] decodes a hit. */
+@ExperimentalDelvaApi
+public fun <T> VectorHit.decode(deserializer: DeserializationStrategy<T>, json: Json = Json): T =
+    json.decodeFromString(deserializer, readJsonAsString(Int.MAX_VALUE))
+
+/** [decode] with the serializer [json]'s module has for [T]: `hit.decode<Chunk>()`. */
+@ExperimentalDelvaApi
+public inline fun <reified T> VectorHit.decode(json: Json = Json): T = decode(json.serializersModule.serializer<T>(), json)
 
 /**
  * This element as a query value, for a key–value search or a template's placeholder: a string as
