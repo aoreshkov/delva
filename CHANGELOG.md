@@ -17,6 +17,8 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
   `--limit` (`-n`), `--max-distance`, `--where` and `--scan`.
 - `delva-cli`: argument files: `delva @args.txt` reads its arguments from a file, one per line, past the Windows start
   script, which breaks a filter with `|`, `&` or `^` in it.
+- `delva-kotlinx-serialization`: `decode` reads a vector search's hits as values, as it reads a search's.
+- `SearchPage` has a `toString` with its number of hits and whether more follow, as `TypePage` has.
 
 ### Changed
 

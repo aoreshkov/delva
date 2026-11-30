@@ -748,6 +748,7 @@ public final class app/oreshkov/delva/SearchOrder : java/lang/Enum {
 public final class app/oreshkov/delva/SearchPage {
 	public final fun getCursor ()Lapp/oreshkov/delva/Cursor;
 	public final fun getHits ()Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
 }
 
 public abstract interface class app/oreshkov/delva/SearchResult : java/lang/AutoCloseable {

@@ -40,7 +40,9 @@ public class SearchPage internal constructor(
      * When the query's `maxDocuments` ended the result, the last page has a cursor if more documents may have hits.
      */
     public val cursor: Cursor?,
-)
+) {
+    override fun toString(): String = "SearchPage(${hits.size} hits${if (cursor == null) "" else ", more"})"
+}
 
 /** One page of the objects of a type, from [JsonStore.objectsOfTypePage]. */
 public class TypePage internal constructor(

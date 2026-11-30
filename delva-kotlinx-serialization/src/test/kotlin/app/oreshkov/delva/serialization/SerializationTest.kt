@@ -4,6 +4,7 @@ import app.oreshkov.delva.CreationOptions
 import app.oreshkov.delva.DocId
 import app.oreshkov.delva.DocumentFilterTemplate
 import app.oreshkov.delva.DocumentRejectedException
+import app.oreshkov.delva.ExperimentalDelvaApi
 import app.oreshkov.delva.InsertOutcome
 import app.oreshkov.delva.JsonPath
 import app.oreshkov.delva.JsonPathQuery
@@ -15,6 +16,9 @@ import app.oreshkov.delva.NodeRef
 import app.oreshkov.delva.RejectReason
 import app.oreshkov.delva.ResultMode
 import app.oreshkov.delva.SearchResult
+import app.oreshkov.delva.VectorField
+import app.oreshkov.delva.VectorMetric
+import app.oreshkov.delva.VectorQuery
 import app.oreshkov.delva.WriteConflictException
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
@@ -188,6 +192,24 @@ class SerializationTest {
             }
             assertEquals(listOf("cy"), customers)
             assertEquals(false, store.get("o-1") == docId)
+        }
+    }
+
+    @Serializable
+    data class Chunk(val source: String, val embedding: List<Float>)
+
+    @OptIn(ExperimentalDelvaApi::class)
+    @Test
+    fun `a vector hit decodes its document`() = runTest {
+        val options = CreationOptions().withVectorField(VectorField("$.embedding", dimensions = 2, metric = VectorMetric.EUCLIDEAN))
+        JsonStore.create(dir.resolve("vectors"), options).use { store ->
+            store.insertValue(Chunk("near", listOf(1f, 0f)))
+            store.insertValue(Chunk("far", listOf(-1f, 0f)))
+            val query = VectorQuery(floatArrayOf(0.9f, 0f), k = 2)
+            val reified = store.search(query).use { result -> result.hits.map { it.decode<Chunk>() } }
+            assertEquals(listOf(Chunk("near", listOf(1f, 0f)), Chunk("far", listOf(-1f, 0f))), reified)
+            val sources = store.search(query).use { result -> result.hits.map { it.decode(Chunk.serializer()).source } }
+            assertEquals(listOf("near", "far"), sources)
         }
     }
 
