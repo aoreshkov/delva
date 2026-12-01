@@ -53,6 +53,7 @@ to 0.4.
 |---|---|
 | IDEs | IntelliJ-based IDEs 2026.2 and newer. Delva's classes need Java 22, and 2026.2 is the first IDE line on Java 25. |
 | Stores | Those in the formats the Delva release the plugin bundles reads. Until Delva 1.0 a minor can change the store format, so the plugin's minor names the Delva it bundles: 0.4.x bundles Delva 0.4.0, which reads stores of Delva 0.1 to 0.4. **Add Store…** warns about a store in another format. |
+| Remote development | Install it on the host, the machine that holds the project. There it lists the stores in the project's `.idea/delva.xml`, **Add Store…** browses the host's disk, and stores are read where they are; the JetBrains Client only shows the tool window, which may first have to be opened from **More tool windows**. Installed in the JetBrains Client instead, it reads the client machine's disk, can't see the project's list and keeps its own outside the project; installed on both, the client's copy takes the tool window. |
 
 ## Reporting problems
 
