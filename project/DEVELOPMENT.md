@@ -31,6 +31,7 @@ These are left out of `check` because they take long:
 | `crashTest` | `*CrashTest`: child JVMs killed mid-write, proving an insert is whole or absent after a real crash |
 | `reportTest` | `*ReportTest`: the benchmark report the guide's performance numbers come from (minutes); `-Ddelva.report.megabytes=50,500` sets its loads, and `-Ddelva.report.embeddings=10000` the number of chunks its embedding sizes are measured on, and `-Ddelva.report.vectors=10000,100000` and `-Ddelva.report.dimensions=384,768,1536` the stores its vector search latencies are measured on, and `-Ddelva.report.vectorBlockBytes=8192,65536` the vector segment block sizes it compares; with `-Ddelva.recall.set=<dir>`, also the recall of vector search on real embeddings ([below](#recall-on-real-embeddings)) |
 | `:delva-intellij-plugin:verifyPlugin` | the IntelliJ Plugin Verifier, against the lowest IDE the plugin supports and the newest EAP, both downloaded |
+| `:delva-intellij-plugin:testNewerIde` | the plugin's unit tests in a newer IntelliJ IDEA than the one it builds against, named by `-Pdelva.newerIde=<version>` and downloaded |
 | `:delva-intellij-plugin:integrationTest` | `*IntegrationTest`: the plugin's ZIP installed in the IntelliJ IDEA it builds against and driven through its UI, with JetBrains' Starter and Driver; see [below](#the-intellij-plugin) |
 
 Micro-benchmarks of internals: `./gradlew :delva:jmhBenchmark`.
@@ -143,7 +144,7 @@ completion scripts are pinned the same way, in `delva-cli/src/test/resources/gol
 | Workflow | Runs on | What it does |
 |---|---|---|
 | [`ci.yml`](../.github/workflows/ci.yml) | pushes to `main`, pull requests | `check` on Linux and Windows, builds the published artifacts, and runs the IntelliJ Plugin Verifier and the plugin's integration test |
-| [`long-tests.yml`](../.github/workflows/long-tests.yml) | Mondays, or by hand | `heapCappedTest` and `crashTest` on Linux and Windows; by hand, also the benchmark report and the long simulations on Linux |
+| [`long-tests.yml`](../.github/workflows/long-tests.yml) | Mondays, or by hand | `heapCappedTest` and `crashTest` on Linux and Windows, and the plugin's `testNewerIde` in the newest IntelliJ IDEA release with `verifyPlugin`; by hand, also the benchmark report and the long simulations on Linux |
 | [`codeql.yml`](../.github/workflows/codeql.yml) | pushes to `main`, pull requests, Wednesdays | CodeQL code scanning of the Kotlin and Java sources, from a build, and of the workflows |
 | [`release.yml`](../.github/workflows/release.yml) | a `v*`, `cli-kit-v*` or `delva-tools-v*` tag | releases Delva's or cli-kit's train, or Delva Tools; see [RELEASING.md](RELEASING.md) |
 | [`dependency-submission.yml`](../.github/workflows/dependency-submission.yml) | pushes to `main` | submits the Gradle dependency graph, which GitHub can't read by itself, for Dependabot alerts: the runtime classpaths only, not the build's tooling |

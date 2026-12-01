@@ -1,7 +1,8 @@
 name: Long tests
 
 # The suites `check` leaves out because they take too long for every push (project/DEVELOPMENT.md): weekly on Linux
-# and Windows, and the benchmark report and long simulations on demand.
+# and Windows, with the IntelliJ plugin against the newest IDEs, and the benchmark report and long simulations on
+# demand.
 
 on:
   schedule:
@@ -10,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: 'long = heap-capped and crash; report = benchmark report and long simulation'
+        description: 'long = heap-capped, crash and the plugin on the newest IDEs; report = benchmark report and long simulation'
         type: choice
         options: [long, report, both]
         default: long
@@ -57,6 +58,53 @@ jobs:
       - name: Stop Gradle
         if: ${{ !cancelled() }}
         run: ./gradlew --stop
+
+  # The IntelliJ plugin against IDEs that came out since the last push: its unit tests in the newest IntelliJ IDEA
+  # release, and the Plugin Verifier, whose newest EAP moves every week or two.
+  plugin-newer-ide:
+    if: ${{ github.event_name == 'schedule' || inputs.suites != 'report' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # As in ci.yml: the IDEs don't fit in the runner's free disk space beside what it comes with.
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-build
+        with:
+          cache-read-only: 'true'
+
+      # JetBrains' public product feed; IIU is IntelliJ IDEA's code there.
+      - name: Find the newest IntelliJ IDEA release
+        id: ide
+        run: |
+          version=$(curl -fsSL 'https://data.services.jetbrains.com/products/releases?code=IIU&latest=true&type=release' \
+            | jq -r '.IIU[0].version')
+          echo "IntelliJ IDEA $version" >> "$GITHUB_STEP_SUMMARY"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Test the IntelliJ plugin in the newest release
+        env:
+          IDE_VERSION: ${{ steps.ide.outputs.version }}
+        run: ./gradlew :delva-intellij-plugin:testNewerIde "-Pdelva.newerIde=$IDE_VERSION" --console=plain
+
+      # Runs even when the tests fail, so one red step can't hide the other.
+      - name: Verify the IntelliJ plugin
+        if: ${{ !cancelled() }}
+        run: ./gradlew :delva-intellij-plugin:verifyPlugin --console=plain
+
+      - name: Upload the reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-newer-ide-reports
+          path: |
+            delva-intellij-plugin/build/reports/tests/testNewerIde/
+            delva-intellij-plugin/build/reports/pluginVerifier
 
   report:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.suites != 'long' }}
