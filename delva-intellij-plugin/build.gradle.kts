@@ -155,6 +155,29 @@ intellijPlatformTesting.testIdeUi.register("integrationTest") {
     }
 }
 
+// The unit tests again, in a newer IDE than the one the plugin builds against: the verifier proves only that the plugin
+// links against it, not that it behaves the same there. -Pdelva.newerIde=<version> names the IDE, which the weekly
+// workflow sets to the newest release; left out of check, as each version is a download of its own.
+val newerIde = providers.gradleProperty("delva.newerIde")
+intellijPlatformTesting.testIde.register("testNewerIde") {
+    version = newerIde
+    testFramework(TestFrameworkType.Platform)
+    plugins {
+        bundledPlugins("com.intellij.modules.ultimate", "com.intellij.jsonpath")
+    }
+    task {
+        // The task arrives with the newer IDE's classpath and the plugin as the sandbox holds it, but without the
+        // tests: they and their own libraries go after it, as in test.
+        testClassesDirs = sourceSets.test.get().output.classesDirs
+        classpath += sourceSets.test.get().runtimeClasspath - sourceSets.main.get().runtimeClasspath
+        // Without a version the task would run in the IDE the plugin builds against, which test already does.
+        val requested = newerIde.isPresent
+        doFirst {
+            check(requested) { "testNewerIde needs the IDE to run in: -Pdelva.newerIde=<version>" }
+        }
+    }
+}
+
 // The plugin's own verifyPluginSignature names the signed ZIP by its path alone, so Gradle won't run it after signPlugin
 // in one build; taking signPlugin's output makes it depend on the task that writes the file.
 tasks.verifyPluginSignature {

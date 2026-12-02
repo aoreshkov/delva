@@ -79,6 +79,14 @@ one once the release is on Maven Central, or open it yourself as the release's l
    delva's must show only `kotlin-stdlib` and `kotlinx-coroutines-core`; delva-kotlinx-serialization's only delva's
    and `kotlinx-serialization-json` with its `kotlinx-serialization-core`; and cli-kit's only `kotlin-stdlib`.
 
+   A Delva release that raises `kotlinx-coroutines` in the catalog has to be tried in the IntelliJ plugin as well.
+   The plugin runs Delva on the IDE's own kotlinx-coroutines, which can be older, down to the lowest IDE it
+   supports. Run the plugin's tests and the Plugin Verifier on Delva's source:
+
+   ```shell
+   ./gradlew :delva-intellij-plugin:check :delva-intellij-plugin:verifyPlugin -Pdelva.delvaFromSource=true
+   ```
+
 4. Open a pull request with these changes, as for any change to `main`, and merge it once its checks pass. Then tag
    the merged commit with a signed tag and push only the tag:
 
