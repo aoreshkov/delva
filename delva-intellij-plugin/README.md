@@ -11,6 +11,10 @@ stores on disk, see what each holds, browse and open their documents and typed o
 JSONPath or by vector, compare two documents and verify a store from the IDE, even while an application has a store
 open.
 
+To start, open the **Delva** tool window on the right, click **Add Store…** and choose a store's directory: its
+documents are listed below it, a double click opens one, and the **Search** tab queries the store. In remote
+development, install the plugin on the host, the machine that holds the project.
+
 Stores are read-only in the IDE: they are opened as Delva *secondaries*, which take no lock and never write.
 The plugin reads the store formats its bundled Delva reads: 0.4.x bundles Delva 0.4.0, which reads stores of Delva 0.1
 to 0.4.

@@ -1,5 +1,5 @@
 name: Bug report
-description: Something Delva does differently from what the documentation, KDoc or SPEC.md say.
+description: Something Delva, its command line, Delva Tools or cli-kit does differently from what their documentation says.
 labels: [bug]
 body:
   - type: markdown
@@ -7,6 +7,18 @@ body:
       value: |
         Thanks for taking the time to report this. **Data loss, corruption, or anything hostile input can trigger
         belongs in a [private security report](https://github.com/aoreshkov/delva/security/advisories/new) instead.**
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - delva (the library)
+        - delva-kotlinx-serialization
+        - delva command line
+        - Delva Tools (the IntelliJ plugin)
+        - cli-kit or cli-kit-testing
+    validations:
+      required: true
   - type: textarea
     id: what-happened
     attributes:
@@ -18,17 +30,24 @@ body:
     id: reproducer
     attributes:
       label: Reproducer
-      description: The smallest code and JSON that show the problem. A failing test is ideal.
+      description: The smallest code and JSON that show the problem, a failing test ideally; for Delva Tools, the steps in the IDE.
       render: kotlin
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Delva version
+      label: Version
+      description: The version of the component above.
       placeholder: 0.1.0
     validations:
       required: true
+  - type: input
+    id: ide
+    attributes:
+      label: IDE and build
+      description: Delva Tools only; Help | About shows both.
+      placeholder: IntelliJ IDEA 2026.2.3, build IU-262.12573.58
   - type: input
     id: environment
     attributes:
