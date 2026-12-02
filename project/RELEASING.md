@@ -223,6 +223,10 @@ Delva minor comes after that Delva release and the pull request that moves the c
 
 ### Cutting a release
 
+Before the first step, read what users sent since the last release on the plugin's Marketplace page: the
+**Exceptions** and **Freezes** tabs, where the IDE's error reporter delivers, and the reviews. An unresolved report
+the release fixes is marked resolved once it is out; any other gets an issue.
+
 1. `gradle.properties`: set `delvaTools.version` to the release version (no `-SNAPSHOT`). The plugin's README: for the
    first release, replace the early-development note with how to install the plugin from Marketplace.
 2. [The plugin's changelog](../delva-intellij-plugin/CHANGELOG.md): as for the other trains, move the `Unreleased`
