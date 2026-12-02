@@ -74,6 +74,15 @@ about a Delva version. cli-kit-testing always has the version of the cli-kit it 
 change the API incompatibly, and the changelog says what to change when updating; what is marked
 [experimental](#experimental-api) may change in any minor version.
 
+## Compatibility
+
+| | |
+|---|---|
+| Java | 22 or newer: the kit uses `Console.isTerminal()` and the FFM API, both final in Java 22. [Native access](#native-access) says what to grant. |
+| Kotlin | Compiled with Kotlin language and API version 2.4, so a program on the kit needs the Kotlin 2.4 standard library or newer, whichever compiler a release was built with. Raising that floor is an incompatible change, made only in a minor version and named in the changelog. |
+| Dependencies | The Kotlin standard library only; cli-kit-testing adds kotlin-test. |
+| Modules | The jars are automatic modules, with the names under [Installation](#installation), so `jlink` can't put them in a runtime image. |
+
 ## Native access
 
 The kit calls native code only on Windows, through the FFM API: at a console, to turn on escape sequences, and after
