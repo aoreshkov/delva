@@ -8,6 +8,11 @@ listed in [Delva's changelog](../CHANGELOG.md#010---2026-10-15).
 
 ## [Unreleased]
 
+### Added
+
+- Both jars are named JPMS modules, `app.oreshkov.clikit` and `app.oreshkov.clikit.testing`, rather than automatic
+  ones, so a modular program can require them and `jlink` can link it, the kit included, into a runtime image.
+
 ## [0.5.0] - 2026-11-20
 
 ### Added

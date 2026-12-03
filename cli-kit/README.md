@@ -81,7 +81,7 @@ change the API incompatibly, and the changelog says what to change when updating
 | Java | 22 or newer: the kit uses `Console.isTerminal()` and the FFM API, both final in Java 22. [Native access](#native-access) says what to grant. |
 | Kotlin | Compiled with Kotlin language and API version 2.4, so a program on the kit needs the Kotlin 2.4 standard library or newer, whichever compiler a release was built with. Raising that floor is an incompatible change, made only in a minor version and named in the changelog. |
 | Dependencies | The Kotlin standard library only; cli-kit-testing adds kotlin-test. |
-| Modules | The jars are automatic modules, with the names under [Installation](#installation), so `jlink` can't put them in a runtime image. |
+| Modules | Each jar is a named module, with the names under [Installation](#installation), so a modular program can require the kit, and `jlink` can link it, the kit included, into a runtime image with its own launcher. cli-kit requires only `kotlin.stdlib`, and cli-kit-testing cli-kit and `kotlin.test`. A program on the class path needs neither: it runs on a runtime image of the JDK modules that `jdeps --print-module-deps` names. |
 
 ## Native access
 

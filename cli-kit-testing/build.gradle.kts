@@ -18,13 +18,6 @@ kotlin {
     }
 }
 
-// A stable JPMS module name, rather than one derived from the jar's file name.
-tasks.named<Jar>("jvmJar") {
-    manifest {
-        attributes("Automatic-Module-Name" to "app.oreshkov.clikit.testing")
-    }
-}
-
 val allowedPublishedModules = setOf(
     "app.oreshkov.clikit:cli-kit",
     "org.jetbrains.kotlin:kotlin-stdlib",
