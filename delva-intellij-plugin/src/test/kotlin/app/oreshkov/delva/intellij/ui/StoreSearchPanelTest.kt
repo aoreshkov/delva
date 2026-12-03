@@ -180,7 +180,9 @@ class StoreSearchPanelTest : BasePlatformTestCase() {
 
     fun `test describes a hit's distance`() {
         assertEquals("0.1235", formatDistance(0.123456f))
-        assertEquals("0.000", formatDistance(0f))
+        assertEquals("0.0009942", formatDistance(0.00099424f))
+        assertEquals("0", formatDistance(0f))
+        assertEquals("0", formatDistance(-0f))
         assertEquals("∞", formatDistance(Float.POSITIVE_INFINITY))
     }
 

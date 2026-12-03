@@ -463,8 +463,12 @@ internal class StoreSearchPanel(private val project: Project, parent: Disposable
     }
 }
 
-/** [distance] to four significant digits, which tells near hits apart without a float's noise. */
+/**
+ * [distance] to four significant digits, which tells near hits apart without a float's noise. Zero, a document's own
+ * vector, is plain 0: four significant digits of nothing would print 0.000 beside 0.0009942.
+ */
 internal fun formatDistance(distance: Float): String = when {
+    distance == 0f -> "0"
     distance == Float.POSITIVE_INFINITY -> "∞"
     distance == Float.NEGATIVE_INFINITY -> "-∞"
     else -> String.format(Locale.ROOT, "%.4g", distance)
