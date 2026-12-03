@@ -5,7 +5,7 @@ with the `Json` configuration you pass (`Json` by default).
 
 ```kotlin
 dependencies {
-    implementation("app.oreshkov.delva:delva-kotlinx-serialization:0.4.0")
+    implementation("app.oreshkov.delva:delva-kotlinx-serialization:0.5.0")
 }
 ```
 
