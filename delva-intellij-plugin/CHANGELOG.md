@@ -7,6 +7,11 @@ Each version's section becomes the plugin's change notes on JetBrains Marketplac
 
 ## [Unreleased]
 
+### Changed
+
+- **Show Problems** names a damaged document once on a line that already names it, and a vector search shows a
+  distance of zero as 0 rather than 0.000.
+
 ## [0.4.0] - 2026-11-20
 
 ### Added

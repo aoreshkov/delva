@@ -129,8 +129,13 @@ internal fun verifyReport(dir: Path, result: VerifyResult): String = buildString
 private fun problemLine(problem: VerifyProblem): String = buildString {
     append(DelvaBundle.message("verify.problem", DelvaBundle.message("verify.kind.${problem.kind.name}"), problem.location, problem.detail))
     if (problem.damagedBytes > 0) append(' ').append(DelvaBundle.message("verify.problem.bytes", StringUtil.formatFileSize(problem.damagedBytes)))
-    problem.docId?.let { append(' ').append(DelvaBundle.message("verify.problem.document", it.toString())) }
+    // Most of Delva's details name their document already; the note is for those that don't.
+    problem.docId?.takeUnless { namesDocument(problem.detail, it) }
+        ?.let { append(' ').append(DelvaBundle.message("verify.problem.document", it.toString())) }
 }
+
+/** Whether [detail] names the document [docId] by itself, as "no valid record in the extent of document 10" does. */
+private fun namesDocument(detail: String, docId: Long): Boolean = Regex("""\bdocument $docId\b""").containsMatchIn(detail)
 
 private fun notifyVerified(project: Project, dir: Path, result: VerifyResult) {
     val name = (dir.fileName ?: dir).toString()
