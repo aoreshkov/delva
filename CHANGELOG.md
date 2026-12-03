@@ -8,6 +8,8 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
 ### Added
 
 - `delva-cli`: `init` creates a store with a vector field, from `--vector-field`, `--vector-dimensions`,
@@ -167,7 +169,8 @@ First public release.
 - `delva-cli`: the `delva` command line, attached to the release with SHA-256 sums and build provenance.
 - `cli-kit` and `cli-kit-testing`: a toolkit for Kotlin command-line programs, and its test kit.
 
-[Unreleased]: https://github.com/aoreshkov/delva/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/aoreshkov/delva/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/aoreshkov/delva/releases/tag/v0.5.0
 [0.4.0]: https://github.com/aoreshkov/delva/releases/tag/v0.4.0
 [0.3.0]: https://github.com/aoreshkov/delva/releases/tag/v0.3.0
 [0.2.0]: https://github.com/aoreshkov/delva/releases/tag/v0.2.0
