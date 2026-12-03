@@ -244,9 +244,8 @@ class QueryWarningTest {
             }
             List(random.nextInt(1 + size / 10 + 1)) { piece() }.joinToString("")
         }
-        var valid = 0
-        var changedByNfc = 0
-        forAll("pattern warnings and NFC", gen, iterations = 2000) { pattern ->
+        /** Checks the warnings of [pattern], and returns whether it is valid as written and whether it is in NFC. */
+        fun validity(pattern: String): Pair<Boolean, Boolean> {
             val compiled = JsonPath.compile("\$[?match(@, ${stringToken(pattern)})]")
             val call = ((compiled.query.segments[0].selectors[0] as Selector.Filter).expr as LogicalExpr.Test).call
             val normalized = (compiled.query.normalized().segments[0].selectors[0] as Selector.Filter).expr as LogicalExpr.Test
@@ -254,13 +253,18 @@ class QueryWarningTest {
             val validAsWritten = call.literalRegexp is IRegexp.Compiled
             val validInNfc = normalized.call.literalRegexp is IRegexp.Compiled
             assertEquals(!validAsWritten || !validInNfc, compiled.warnings.isNotEmpty(), "warnings of '$pattern'")
-            if (validAsWritten) valid++
             if (validAsWritten != validInNfc) {
-                changedByNfc++
                 val store = if (validAsWritten) "in a store with normalization" else "in a store without normalization"
                 assertContains(compiled.warnings.single().reason, store, message = "'$pattern'")
             }
+            return validAsWritten to validInNfc
         }
-        assertTrue(valid > 200 && changedByNfc > 5, "$valid valid patterns, $changedByNfc changed by NFC")
+        forAll("pattern warnings and NFC", gen, iterations = 2000) { validity(it) }
+        // The generator has to reach both kinds of pattern for the property to say anything. A random run reaches
+        // few that NFC changes, sometimes too few for any bound, so the count is taken over fixed seeds instead.
+        val sample = List(2000) { i -> validity(gen.generate(Random(i.toLong()), i * 100 / 1999)) }
+        val valid = sample.count { it.first }
+        val changedByNfc = sample.count { it.first != it.second }
+        assertTrue(valid > 200 && changedByNfc > 5,"$valid valid patterns, $changedByNfc changed by NFC")
     }
 }
