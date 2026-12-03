@@ -15,6 +15,7 @@ Building needs JDK 25, which Gradle uses as a toolchain; the classes it produces
 | `simTest` | `*SimTest` | deterministic crash simulation; `-Pdelva.testProfile=long` for the long seed list |
 | `checkSelfContainedComments` | source files, workflows, root build scripts and documents | comments must not cite documents outside the repository |
 | `checkPublicKDoc` | published modules' main sources | every public declaration has KDoc |
+| `checkJavaModule` | cli-kit's and cli-kit-testing's JVM jars | each is a named module exporting its packages, which `jlink` links into a runtime image |
 | `processTest` | delva-cli's `*ProcessTest` | the installed start script, in a child process |
 | `checkRuntimeDependencies` | delva-cli's runtime classpath | only delva, cli-kit and what they need; cli-kit from a repository, or from source with the switch below |
 | `checkPublishedDependencies` | cli-kit-testing's published module metadata | only cli-kit, kotlin-test and the standard library |

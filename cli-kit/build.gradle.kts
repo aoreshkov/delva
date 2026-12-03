@@ -22,13 +22,6 @@ kotlin {
     }
 }
 
-// A stable JPMS module name, rather than one derived from the jar's file name.
-tasks.named<Jar>("jvmJar") {
-    manifest {
-        attributes("Automatic-Module-Name" to "app.oreshkov.clikit")
-    }
-}
-
 tasks.withType<Test>().configureEach {
     // The Windows VT downcall goes through the FFM API. Without this the JVM warns on the first downcall today and
     // refuses it in a later release. A program using cli-kit passes the same flag to its own JVM.
