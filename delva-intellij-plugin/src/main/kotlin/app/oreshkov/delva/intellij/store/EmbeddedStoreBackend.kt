@@ -38,6 +38,7 @@ import app.oreshkov.delva.intellij.DelvaBundle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -222,20 +223,21 @@ internal class EmbeddedStoreBackend : StoreBackend, AutoCloseable {
      * Up to [limit] of [result]'s hits, each made an entry by [entry], and where the next page starts, or null when no
      * hits are left. The search asks for one hit more than it keeps, so a page that ends on the last hit says so.
      */
-    private fun <T> CoroutineScope.page(result: SearchResult, limit: Int, entry: (SearchHit) -> T): Pair<List<T>, String?> {
+    private suspend fun <T> page(result: SearchResult, limit: Int, entry: (SearchHit) -> T): Pair<List<T>, String?> {
         val entries = ArrayList<T>()
         var last: SearchHit? = null
-        for (hit in result) {
-            ensureActive()
-            if (entries.size == limit) return entries to last!!.cursor.toString()
+        var more = false
+        // The flow, not the iterator: a scan can read many documents between two hits, and only the flow lets a
+        // cancelled search stop there.
+        result.hits.takeWhile { (entries.size < limit).also { more = !it } }.collect { hit ->
             entries += entry(hit)
             last = hit
         }
-        return entries to null
+        return entries to if (more) last!!.cursor.toString() else null
     }
 
     /** Up to [limit] of [result]'s hits, and where the next page starts; closes [result]. */
-    private fun CoroutineScope.hitPage(result: SearchResult, limit: Int): HitPage = result.use {
+    private suspend fun hitPage(result: SearchResult, limit: Int): HitPage = result.use {
         val (hits, next) = page(it, limit) { hit -> hit.toStoreHit() }
         HitPage(hits, next)
     }

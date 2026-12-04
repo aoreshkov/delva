@@ -13,6 +13,11 @@ Each version's section becomes the plugin's change notes on JetBrains Marketplac
 - **Show Problems** names a damaged document once on a line that already names it, and a vector search shows a
   distance of zero as 0 rather than 0.000.
 
+### Fixed
+
+- **Stop** ends a search that reads many documents between two hits, which before read on to the next hit, or to
+  the end of the store.
+
 ## [0.4.0] - 2026-11-20
 
 ### Added

@@ -5,6 +5,10 @@ import app.oreshkov.delva.ExperimentalDelvaApi
 import app.oreshkov.delva.JsonStore
 import app.oreshkov.delva.VectorField
 import app.oreshkov.delva.VectorMetric
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -31,6 +35,7 @@ import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.readBytes
 import kotlin.io.path.writeBytes
 import kotlin.random.Random
+import kotlin.time.measureTime
 
 class EmbeddedStoreBackendTest {
     @get:Rule
@@ -126,6 +131,23 @@ class EmbeddedStoreBackendTest {
             runBlocking { backend.search(dir, path("$..sku", scan = false), null, 10) }
         }
         assertTrue(scan.message, scan.message!!.startsWith("No index term narrows this query"))
+    }
+
+    @Test
+    fun `a stopped search stops reading, though its next hit is many documents away`() = runBlocking {
+        val dir = temp.newFolder("store").toPath()
+        // Documents the query walks node by node, none of which has a hit.
+        val document = (0 until 2000).joinToString(",", """{"items": [""", "]}") { """{"id": $it, "tags": ["a", "b"]}""" }
+        JsonStore.create(dir).use { writer -> repeat(400) { writer.insert(document) } }
+        val query = path("$..missing")
+
+        // Twice, so the second run measures a store that is open and read before.
+        repeat(2) { assertEquals(emptyList<StoreHit>(), backend.search(dir, query, after = null, limit = 10).hits) }
+        val whole = measureTime { backend.search(dir, query, after = null, limit = 10) }
+        val search = launch(Dispatchers.Default) { backend.search(dir, query, after = null, limit = 10) }
+        delay(whole / 10)
+        val stopping = measureTime { search.cancelAndJoin() }
+        assertTrue("a search of $whole took $stopping to stop", stopping < whole / 4)
     }
 
     @Test
