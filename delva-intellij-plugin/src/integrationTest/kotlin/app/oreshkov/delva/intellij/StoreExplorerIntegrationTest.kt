@@ -1,7 +1,6 @@
 package app.oreshkov.delva.intellij
 
 import app.oreshkov.delva.CreationOptions
-import app.oreshkov.delva.ExperimentalDelvaApi
 import app.oreshkov.delva.JsonStore
 import com.intellij.driver.client.Remote
 import com.intellij.driver.model.OnDispatcher
@@ -99,12 +98,12 @@ class StoreExplorerIntegrationTest {
     }
 
     /** A project whose `.idea/delva.xml` lists a keyed store inside it, as the tool window saves it. */
-    @OptIn(ExperimentalDelvaApi::class, kotlin.io.path.ExperimentalPathApi::class)
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     private fun projectWithStore(): Path {
         val projectDir = workDir.resolve("projects/storeExplorer")
         projectDir.deleteRecursively()
         runBlocking {
-            JsonStore.create(projectDir.resolve("data/$STORE_NAME"), CreationOptions().withDocumentKey("$.id")).use { store ->
+            JsonStore.create(projectDir.resolve("data/$STORE_NAME"), CreationOptions(documentKey = "$.id")).use { store ->
                 for (key in KEYS) store.insert("""{"id": "$key", "items": [{"sku": "A1", "qty": 2}]}""")
             }
         }

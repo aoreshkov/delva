@@ -174,8 +174,7 @@ class EmbeddedStoreBackendTest {
     @Test
     fun `pages documents of a keyed store in key order`() = runBlocking {
         val dir = temp.newFolder("store").toPath()
-        @OptIn(ExperimentalDelvaApi::class)
-        JsonStore.create(dir, CreationOptions().withDocumentKey("$.name")).use { writer ->
+        JsonStore.create(dir, CreationOptions(documentKey = "$.name")).use { writer ->
             for (name in listOf("carol", "alice", "bob")) writer.insert("""{"name": "$name"}""")
         }
 
@@ -265,8 +264,7 @@ class EmbeddedStoreBackendTest {
     @Test
     fun `lists types and pages their objects, each with its document's key and its path`() = runBlocking {
         val dir = temp.newFolder("store").toPath()
-        @OptIn(ExperimentalDelvaApi::class)
-        JsonStore.create(dir, CreationOptions().withDocumentKey("$.id")).use { writer ->
+        JsonStore.create(dir, CreationOptions(documentKey = "$.id")).use { writer ->
             // Keys whose JSON has escapes, as the backend reads each key as JSON.
             for (id in listOf(""""b\"2"""", """"a\\1"""", """"cé3"""")) {
                 writer.insert("""{"id": $id, "order": {"lines": 2}}""", mapOf("$.order" to "Order"))
