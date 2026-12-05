@@ -311,14 +311,35 @@ internal object DelvaCommands {
         subcommands = listOf(searchKv, searchPath, searchKey, searchVector),
     )
 
-    val explainQuery: Argument.Single<JsonPath> =
-        Argument.Single("query", ValueArgs.jsonPath, "An RFC 9535 JSONPath query")
+    val explainPath: CommandSpec = CommandSpec(
+        "path",
+        "Show how a JSONPath search would run\n\nShows how delva search path would find its documents, without reading any.",
+        options = listOf(where),
+        arguments = listOf(query),
+        examples = listOf(
+            Example("delva -s store explain path '\$..sku' --where \"@.kind == 'order'\"", "Whether the filter's terms narrow the search"),
+        ),
+    )
+
+    val explainVector: CommandSpec = CommandSpec(
+        "vector",
+        "Show how a vector search would run, in a store created with --vector-field\n\n" +
+            "Shows how many vectors delva search vector would compare, which terms of --where narrow them, and whether " +
+            "it would read documents to test the filter, without running it.",
+        options = listOf(where),
+        arguments = listOf(queryVector),
+        examples = listOf(
+            Example(
+                "delva -s store explain vector query.json --where \"@.kind == 'order'\"",
+                "Whether the filter narrows the search, or the search needs --scan",
+            ),
+        ),
+    )
 
     val explain: CommandSpec = CommandSpec(
         "explain",
-        "Show how a JSONPath search would run\n\nShows how the search would find its documents, without running it.",
-        options = listOf(where),
-        arguments = listOf(explainQuery),
+        "Show how a search would run, without running it",
+        subcommands = listOf(explainPath, explainVector),
     )
 
     val node: Argument.Single<NodeRef> =

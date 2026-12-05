@@ -45,7 +45,10 @@ by `--store` or `DELVA_STORE`, so a mistyped path is an error rather than a new 
   `delva info` names the writer.
 - **Document keys**: `init --document-key '$.id'` creates a keyed store; then `get --key`, `search key [prefix]` and
   `insert --upsert` work by key, and search hits carry their key.
-- **Document filters**: `search path`, `search vector` and `explain` take one as `--where "@.kind == 'order'"`.
+- **Document filters**: `search path`, `search vector`, `explain path` and `explain vector` take one as
+  `--where "@.kind == 'order'"`.
+- **Plans**: `explain path <query>` and `explain vector <vector>` show how the search would run, without running it:
+  whether the index narrows it or it needs `--scan`, and for a vector search how many vectors it would compare.
 - **Vector search**: `init --vector-field '$.embedding' --vector-dimensions 768 --vector-metric cosine` creates a
   store with a [vector field](../project/GUIDE.md#vector-search); then `search vector <vector>` prints the nearest
   documents, nearest first, each with its distance. The vector is a JSON array of numbers, written out, in a file or

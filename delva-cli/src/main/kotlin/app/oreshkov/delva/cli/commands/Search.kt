@@ -147,20 +147,9 @@ internal val searchKey = CommandHandler { context ->
 @OptIn(ExperimentalDelvaApi::class)
 internal val searchVector = CommandHandler { context ->
     val values = context.values
-    val given = values.required(DelvaCommands.queryVector)
     val filter = values[DelvaCommands.where]
     context.warnAbout(null, filter)
-    // Read before the store is opened: text that isn't a vector is the same mistake whatever the store holds.
-    val read = when (given) {
-        is ValueArgs.QueryVector.Given -> given.values
-        is ValueArgs.QueryVector.Input -> readVector(context, given.source)
-        is ValueArgs.QueryVector.Stored -> null
-    }
-    context.withReader { store, _ ->
-        val field = store.creationOptions.vectorField
-            ?: throw CommandFailure(ExitStatus.USAGE, "the store has no vector field: it wasn't created with ${DelvaCommands.vectorField.long}")
-        val blocking = store.blocking()
-        val vector = read ?: storedVector(blocking, field, (given as ValueArgs.QueryVector.Stored).doc)
+    context.withQueryVector { store, vector ->
         val query = VectorQuery(
             vector = vector,
             k = values[DelvaCommands.nearest] ?: NEAREST,
@@ -168,7 +157,7 @@ internal val searchVector = CommandHandler { context ->
             scan = if (values[DelvaCommands.vectorScan]) ScanPolicy.ALLOW_SCAN else ScanPolicy.REJECT,
         ).withDocumentFilter(filter)
         try {
-            blocking.search(query).use { context.printNearest(it) }
+            store.search(query).use { context.printNearest(it) }
         } catch (e: QueryRejectedException) {
             // What a scan costs here isn't what it costs a JSONPath search, so the remedy is worded for this command.
             if (e.reason != QueryRejectedException.Reason.NEEDS_SCAN) throw e
@@ -178,6 +167,28 @@ internal val searchVector = CommandHandler { context ->
                     "filter on a member equal to a value",
             )
         }
+    }
+}
+
+/**
+ * Runs [block] on the store `--store` names, in a store created with `--vector-field`, with the vector the
+ * [DelvaCommands.queryVector] argument gives, for `search vector` and `explain vector`. A vector written out or in a
+ * file is read before the store is opened, since text that isn't a vector is the same mistake whatever the store
+ * holds; a stored document's vector is read from the store.
+ */
+@OptIn(ExperimentalDelvaApi::class)
+internal fun <T> CommandContext.withQueryVector(block: (BlockingReadableJsonStore, FloatArray) -> T): T {
+    val given = values.required(DelvaCommands.queryVector)
+    val read = when (given) {
+        is ValueArgs.QueryVector.Given -> given.values
+        is ValueArgs.QueryVector.Input -> readVector(this, given.source)
+        is ValueArgs.QueryVector.Stored -> null
+    }
+    return withReader { store, _ ->
+        val field = store.creationOptions.vectorField
+            ?: throw CommandFailure(ExitStatus.USAGE, "the store has no vector field: it wasn't created with ${DelvaCommands.vectorField.long}")
+        val blocking = store.blocking()
+        block(blocking, read ?: storedVector(blocking, field, (given as ValueArgs.QueryVector.Stored).doc))
     }
 }
 

@@ -29,7 +29,9 @@ _delva_complete() {
     "search path") candidates="--scan --where --mode --nested --type -t --limit -n --max-documents -m --order --after --max-bytes --count -c --exit-status -e --store -s --json --verbose -v --quiet -q --no-color --width --help" ;;
     "search key") candidates="--limit -n --order --after --max-bytes --count -c --exit-status -e --store -s --json --verbose -v --quiet -q --no-color --width --help" ;;
     "search vector") candidates="--limit -n --max-distance --where --scan --exit-status -e --store -s --json --verbose -v --quiet -q --no-color --width --help" ;;
-    "explain") candidates="--where --store -s --json --verbose -v --quiet -q --no-color --width --help" ;;
+    "explain") candidates="path vector --store -s --json --verbose -v --quiet -q --no-color --width --help" ;;
+    "explain path") candidates="--where --store -s --json --verbose -v --quiet -q --no-color --width --help" ;;
+    "explain vector") candidates="--where --store -s --json --verbose -v --quiet -q --no-color --width --help" ;;
     "path") candidates="--store -s --json --verbose -v --quiet -q --no-color --width --help" ;;
     "types") candidates="list count objects assign clear --store -s --json --verbose -v --quiet -q --no-color --width --help" ;;
     "types list") candidates="--store -s --json --verbose -v --quiet -q --no-color --width --help" ;;

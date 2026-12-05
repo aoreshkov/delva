@@ -1,0 +1,37 @@
+Show how a JSONPath search would run
+
+Shows how delva search path would find its documents, without reading any.
+
+Usage:
+  delva explain path [options] <query>
+
+Examples:
+  # Whether the filter's terms narrow the search
+  delva -s store explain path '$..sku' --where "@.kind == 'order'"
+
+Arguments:
+  query  An RFC 9535 JSONPath query
+
+Options:
+      --where <filter>  Only the documents whose root passes this filter, such
+                        as "@.kind == 'order'"
+
+Global options:
+  -s, --store <dir>  The store directory [env: DELVA_STORE]
+      --json         Machine-readable output on stdout
+  -v, --verbose      More detail on stderr
+  -q, --quiet        Nothing on stderr but errors
+      --no-color     Never emit colour
+      --width <n>    Columns to fit output to [default: $COLUMNS or 80]
+
+Environment:
+  DELVA_STORE     Same as --store
+  NO_COLOR        Not empty: never emit colour, as --no-color does
+  FORCE_COLOR     Not empty: emit colour even down a pipe; --no-color and
+                  NO_COLOR win
+  CLICOLOR_FORCE  1: the same as FORCE_COLOR
+  COLUMNS         The default for --width
+  DELVA_OPTS      JVM options for the start script, such as -Xmx4g (or
+                  JAVA_OPTS)
+
+Start with @file to read arguments from it, one per line; @@ for a literal @.

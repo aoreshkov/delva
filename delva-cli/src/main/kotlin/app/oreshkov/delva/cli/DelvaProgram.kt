@@ -6,7 +6,8 @@ import app.oreshkov.clikit.implementationVersion
 import app.oreshkov.clikit.withArgumentFiles
 import app.oreshkov.delva.cli.commands.compare
 import app.oreshkov.delva.cli.commands.delete
-import app.oreshkov.delva.cli.commands.explain
+import app.oreshkov.delva.cli.commands.explainPath
+import app.oreshkov.delva.cli.commands.explainVector
 import app.oreshkov.delva.cli.commands.get
 import app.oreshkov.delva.cli.commands.info
 import app.oreshkov.delva.cli.commands.init
@@ -46,7 +47,8 @@ internal object DelvaProgram {
             DelvaCommands.searchPath to searchPath,
             DelvaCommands.searchKey to searchKey,
             DelvaCommands.searchVector to searchVector,
-            DelvaCommands.explain to explain,
+            DelvaCommands.explainPath to explainPath,
+            DelvaCommands.explainVector to explainVector,
             DelvaCommands.nodePath to nodePath,
             DelvaCommands.typesList to typesList,
             DelvaCommands.typesCount to typesCount,

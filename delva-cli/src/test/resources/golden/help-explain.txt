@@ -1,16 +1,12 @@
-Show how a JSONPath search would run
-
-Shows how the search would find its documents, without running it.
+Show how a search would run, without running it
 
 Usage:
-  delva explain [options] <query>
+  delva explain [options] <command>
 
-Arguments:
-  query  An RFC 9535 JSONPath query
-
-Options:
-      --where <filter>  Only the documents whose root passes this filter, such
-                        as "@.kind == 'order'"
+Commands:
+  path    Show how a JSONPath search would run
+  vector  Show how a vector search would run, in a store created with
+          --vector-field
 
 Global options:
   -s, --store <dir>  The store directory [env: DELVA_STORE]
@@ -29,5 +25,7 @@ Environment:
   COLUMNS         The default for --width
   DELVA_OPTS      JVM options for the start script, such as -Xmx4g (or
                   JAVA_OPTS)
+
+Run 'delva explain <command> --help' for more on a command.
 
 Start with @file to read arguments from it, one per line; @@ for a literal @.
