@@ -8,6 +8,15 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
 
 ## [Unreleased]
 
+### Added
+
+- `delva-cli`: `explain vector <vector>` shows how a vector search would run: how many vectors it would compare,
+  the terms of `--where` that narrow them, and whether it would read documents to test the filter.
+
+### Changed
+
+- `delva-cli`: `explain` is a group, as `search` is: `delva explain <query>` is now `delva explain path <query>`.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

@@ -306,7 +306,7 @@ class ReadCommandsTest {
         assertEquals("2\n", run("search", "path", "$..sku", "--where", "\$.customer.name == 'ada'", "--mode", "element", "-c").stdout)
         assertEquals(
             """{"fullScan":false,"terms":"'status' == 'lost'","within":null}""" + "\n",
-            run("explain", "$..sku", "--where", "@.status == 'lost'", "--json").stdout,
+            run("explain", "path", "$..sku", "--where", "@.status == 'lost'", "--json").stdout,
         )
         val bad = program.record("search", "path", "$..sku", "--where", "@.status ==")
         assertEquals(ExitStatus.USAGE, bad.status)
@@ -343,7 +343,7 @@ class ReadCommandsTest {
         assertContains(get.stderr, "warning: the query at offset 22: '[A-Z' isn't I-Regexp (RFC 9485), so match() is false for every value: the class has no ']'")
         assertEquals("", get.stdout)
 
-        val explain = run("explain", "$[?match(@.a, null)]")
+        val explain = run("explain", "path", "$[?match(@.a, null)]")
         assertContains(explain.stderr, "warning: the query at offset 14: the pattern null isn't a string")
         assertContains(explain.stdout, "terms")
 
@@ -356,11 +356,16 @@ class ReadCommandsTest {
     // ------------------------------------------------------------------------------------ explain, path, types
 
     @Test
-    fun `explain shows the plan, as fields or JSON`() {
-        val plan = run("explain", "$..[?@.qty < 1].sku")
+    fun `explain path shows the plan, as fields or JSON`() {
+        val plan = run("explain", "path", "$..[?@.qty < 1].sku")
         assertContains(plan.stdout, "terms")
         assertContains(plan.stdout, "'qty' < 1")
-        assertEquals("""{"fullScan":true,"terms":null,"within":null}""" + "\n", run("explain", "$..sku", "--json").stdout)
+        assertEquals("""{"fullScan":true,"terms":null,"within":null}""" + "\n", run("explain", "path", "$..sku", "--json").stdout)
+
+        // explain is a group, as search is: a query in place of path or vector is a usage error.
+        val bare = program.record("explain", "$..sku")
+        assertEquals(ExitStatus.USAGE, bare.status)
+        assertContains(bare.stderr, "unknown subcommand '$..sku'")
     }
 
     @Test
@@ -410,7 +415,7 @@ class ReadCommandsTest {
                 listOf("get", "1", "--path", "$.items[*].sku"),
                 listOf("search", "kv", "status", "\"open\"", "--count"),
                 listOf("search", "path", "$.items[?@.qty > 0].sku"),
-                listOf("explain", "$.items[?@.qty > 0].sku"),
+                listOf("explain", "path", "$.items[?@.qty > 0].sku"),
                 listOf("path", "1:4"),
                 listOf("types", "list"),
                 listOf("types", "count", "Customer"),

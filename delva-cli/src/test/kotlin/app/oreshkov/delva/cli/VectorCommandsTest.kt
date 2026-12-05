@@ -218,6 +218,60 @@ class VectorCommandsTest {
     }
 
     @Test
+    fun `explain vector shows how a search would run, as fields or JSON`() {
+        vectorStore()
+        // Without a filter every vector is compared, and only the vector index is read.
+        assertEquals(
+            """{"vectors":3,"fullScan":true,"terms":null,"readsDocuments":false}""" + "\n",
+            run("explain", "vector", "[1, 0, 0]", "--json").stdout,
+        )
+        val plain = run("explain", "vector", "[1, 0, 0]")
+        assertEquals(ExitStatus.OK, plain.status, plain.stderr)
+        assertContains(plain.stdout, Regex("""vectors\s+3 in the index\n"""))
+        assertContains(plain.stdout, Regex("""compares\s+every vector\n"""))
+        assertContains(plain.stdout, Regex("""reads\s+only the vector index\n"""))
+
+        // A filter on an indexed member narrows the candidates; its documents are read to test it.
+        assertEquals(
+            """{"vectors":3,"fullScan":false,"terms":"'kind' == 'note'","readsDocuments":true}""" + "\n",
+            run("explain", "vector", "1", "--where", "@.kind == 'note'", "--json").stdout,
+        )
+        val narrowed = run("explain", "vector", "1", "--where", "@.kind == 'note'")
+        assertContains(narrowed.stdout, Regex("""compares\s+the vectors of the documents the terms select\n"""))
+        assertContains(narrowed.stdout, Regex("""terms\s+'kind' == 'note'\n"""))
+        assertContains(narrowed.stdout, Regex("""reads\s+each document near enough to be a hit, to test --where\n"""))
+
+        // A filter no term narrows: the search would need --scan, which explain says instead of refusing.
+        val scan = run("explain", "vector", "[1,0,0]", "--where", "@.id != 'a'")
+        assertEquals(ExitStatus.OK, scan.status, scan.stderr)
+        assertContains(scan.stdout, Regex("""compares\s+every vector \(a full scan; search needs --scan\)\n"""))
+        assertContains(scan.stdout, Regex("""terms\s+none\n"""))
+    }
+
+    @Test
+    fun `explain vector refuses what search vector refuses`() {
+        vectorStore()
+        val noVector = program.record("explain", "vector", "4")
+        assertEquals(ExitStatus.NO_INPUT, noVector.status)
+        assertContains(noVector.stderr, "document 4 has no vector at $.embedding")
+        val dimensions = program.record("explain", "vector", "[1, 0]")
+        assertEquals(ExitStatus.DATA_ERR, dimensions.status)
+        assertContains(dimensions.stderr, "the query vector has 2 numbers, the store's vectors 3")
+        val notVector = program.record("explain", "vector", "[1, x, 0]")
+        assertEquals(ExitStatus.USAGE, notVector.status)
+        assertContains(notVector.stderr, "element 1 of the vector, 'x', is not a number")
+        val badFilter = program.record("explain", "vector", "[1,0,0]", "--where", "@.kind ==")
+        assertEquals(ExitStatus.USAGE, badFilter.status)
+        assertContains(badFilter.stderr, "invalid JSONPath query")
+
+        val plain = root.resolve("plain")
+        assertEquals(ExitStatus.OK, run("init", plain.toString()).status)
+        val none = program.record("-s", plain.toString(), "explain", "vector", "[1,0,0]")
+        assertEquals(ExitStatus.USAGE, none.status)
+        assertContains(none.stderr, "the store has no vector field: it wasn't created with --vector-field")
+    }
+
+    @Test
     fun `hits of a store with document keys carry their keys`() {
         vectorStore("--document-key", "$.id")
         val json = run("search", "vector", "[1,0,0]", "-n", "1", "--json")

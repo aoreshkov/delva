@@ -10,17 +10,19 @@ import app.oreshkov.clikit.Output
 import app.oreshkov.clikit.field
 import app.oreshkov.clikit.payloadStream
 import app.oreshkov.clikit.writeObject
+import app.oreshkov.delva.ExperimentalDelvaApi
 import app.oreshkov.delva.JsonPathQuery
 import app.oreshkov.delva.NodeRef
+import app.oreshkov.delva.VectorQuery
 import app.oreshkov.delva.cli.DelvaCommands
 import app.oreshkov.delva.cli.ValueArgs
 import app.oreshkov.delva.cli.queryStatus
 import app.oreshkov.delva.cli.warnAbout
 import app.oreshkov.delva.cli.withReader
 
-/** `delva explain <query> [--where <filter>]`: how a JSONPath search would find its documents, without reading any. */
-internal val explain = CommandHandler { context ->
-    val query = context.values.required(DelvaCommands.explainQuery)
+/** `delva explain path <query> [--where <filter>]`: how a JSONPath search would find its documents, without reading any. */
+internal val explainPath = CommandHandler { context ->
+    val query = context.values.required(DelvaCommands.query)
     context.warnAbout(query, context.values[DelvaCommands.where])
     context.withReader { store, _ ->
         val plan = store.blocking().explain(JsonPathQuery(query, documentFilter = context.values[DelvaCommands.where]))
@@ -40,6 +42,47 @@ internal val explain = CommandHandler { context ->
                     "reads" to if (plan.fullScan) "every document (a full scan; search needs --scan)" else "the documents the terms select",
                     "terms" to (plan.terms ?: "none"),
                     "within" to (plan.within ?: "anywhere in the document"),
+                ),
+            )
+        }
+    }
+    ExitStatus.OK
+}
+
+/**
+ * `delva explain vector <vector> [--where <filter>]`: how many vectors a vector search would compare, which terms of
+ * its filter narrow them, and whether it would read documents to test the filter, without running it. Without a
+ * filter, a search compares every vector and is never refused; with one that no term narrows, it needs `--scan`.
+ */
+@OptIn(ExperimentalDelvaApi::class)
+internal val explainVector = CommandHandler { context ->
+    val filter = context.values[DelvaCommands.where]
+    context.warnAbout(null, filter)
+    context.withQueryVector { store, vector ->
+        val plan = store.explain(VectorQuery(vector).withDocumentFilter(filter))
+        if (context.output.machineReadable) {
+            context.output.text(
+                buildString {
+                    JsonWriter(this).writeObject {
+                        field("vectors", plan.vectors)
+                        field("fullScan", plan.fullScan)
+                        field("terms", plan.terms)
+                        field("readsDocuments", plan.readsDocuments)
+                    }
+                },
+            )
+        } else {
+            val compares = when {
+                !plan.fullScan -> "the vectors of the documents the terms select"
+                filter != null -> "every vector (a full scan; search needs ${DelvaCommands.vectorScan.long})"
+                else -> "every vector"
+            }
+            context.output.properties(
+                listOf(
+                    "vectors" to "${plan.vectors} in the index",
+                    "compares" to compares,
+                    "terms" to (plan.terms ?: "none"),
+                    "reads" to if (plan.readsDocuments) "each document near enough to be a hit, to test --where" else "only the vector index",
                 ),
             )
         }

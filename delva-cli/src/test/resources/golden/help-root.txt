@@ -14,7 +14,7 @@ Commands:
   info        Show what a store holds and how it was created
   get         Print a stored document, or nodes from it
   search      Search every document
-  explain     Show how a JSONPath search would run
+  explain     Show how a search would run, without running it
   path        Print where a node is in its document, as a Normalized Path
   types       Inspect the types assigned to objects
   init        Create a store; what it is created with is fixed for its life
