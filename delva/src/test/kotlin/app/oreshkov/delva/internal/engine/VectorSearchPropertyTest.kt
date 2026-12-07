@@ -10,6 +10,7 @@ import app.oreshkov.delva.VectorField
 import app.oreshkov.delva.VectorMetric
 import app.oreshkov.delva.VectorQuery
 import app.oreshkov.delva.internal.io.SimulatedFileSystemIo
+import app.oreshkov.delva.internal.query.VectorScan
 import app.oreshkov.delva.testkit.property.Gen
 import app.oreshkov.delva.testkit.property.forAll
 import kotlin.math.abs
@@ -32,7 +33,8 @@ import kotlin.test.assertTrue
  * engine up to the order of the sums: membership is checked with a tolerance at the `k`-th distance and at
  * `maxDistance`, and exact order only among the engine's own distances. Ties are generated on purpose (duplicate
  * vectors), and must be ordered by docId; vectors of tiny, huge and mixed magnitudes check that nothing overflows into
- * NaN. Every search runs twice and must give the same hits.
+ * NaN. Every search runs twice and must give the same hits, and again split across [THREADS], with ranges as small as a
+ * block, where it must give them bit for bit as on one thread.
  */
 class VectorSearchPropertyTest {
     private enum class Shape { GAUSSIAN, CLUSTERED, DUPLICATES, TINY, HUGE, MIXED, SPARSE }
@@ -78,6 +80,7 @@ class VectorSearchPropertyTest {
         var ties = 0
         var infinite = 0
         var withSegments = 0
+        var split = 0
         var rangesTooWide = 0
     }
 
@@ -85,8 +88,8 @@ class VectorSearchPropertyTest {
     fun `vector searches return a valid top k of the visible documents the filter accepts`() {
         val stats = Stats()
         forAll("vector search", Gen { random, size -> Scenario(random.nextLong(), size) }, iterations = 100, maxSize = 120) { scenario(it, stats) }
-        println("vector search property: ${stats.searches} searches, ${stats.hits} hits, ${stats.ties} tied neighbours, ${stats.infinite} infinite distances, ${stats.withSegments} stores with vector segments, ${stats.rangesTooWide} ranges too wide")
-        assertTrue(stats.ties > 0 && stats.withSegments > 0, "the cases cover ties and segments")
+        println("vector search property: ${stats.searches} searches, ${stats.hits} hits, ${stats.ties} tied neighbours, ${stats.infinite} infinite distances, ${stats.withSegments} stores with vector segments, ${stats.split} stores split, ${stats.rangesTooWide} ranges too wide")
+        assertTrue(stats.ties > 0 && stats.withSegments > 0 && stats.split > 0, "the cases cover ties, segments and split searches")
     }
 
     private fun scenario(scenario: Scenario, stats: Stats) {
@@ -105,6 +108,7 @@ class VectorSearchPropertyTest {
             compaction = CompactionOptions(enabled = false, bytesPerSecond = 0, minMergeSegments = 2, deletedRatio = 0.01),
             maxRangeDocuments = listOf(4, Int.MAX_VALUE)[random.nextInt(2)],
             vectorSegmentBlockBytes = listOf(null, 256, 1024)[random.nextInt(3)],
+            minVectorRangeBytes = 1,
         )
         val vectors = Vectors(random, shape, dimensions, metric)
         val visible = LinkedHashMap<Long, Doc>()
@@ -151,7 +155,9 @@ class VectorSearchPropertyTest {
                         }
                     }
                 }
-                if (writer.indexes.versions.current().vectorSegments.isNotEmpty()) stats.withSegments++
+                val current = writer.indexes.versions.current()
+                if (current.vectorSegments.isNotEmpty()) stats.withSegments++
+                if (VectorScan.splitPoints(current, THREADS.max(), options.minVectorRangeBytes).isNotEmpty()) stats.split++
                 val reader = secondary?.also { it.refresh() }
                 for (i in 0 until 6) {
                     val query = query(random, vectors, visible, metric)
@@ -168,6 +174,7 @@ class VectorSearchPropertyTest {
                         val a = hitsOf(writer, query.first)
                         val b = hitsOf(reader, query.first)
                         assertEquals(a, b, "the secondary's hits for ${query.first}")
+                        assertEquals(a, hitsOf(reader, query.first, THREADS.last()), "the secondary's hits for ${query.first} on ${THREADS.last()} threads")
                     }
                 }
                 val scan = filters.first { !it.hasTerms }
@@ -199,7 +206,7 @@ class VectorSearchPropertyTest {
 
     private data class Hit(val docId: Long, val distanceBits: Int, val json: String)
 
-    private fun hitsOf(store: ReadEngine, query: VectorQuery): List<Hit> = store.search(query).use { r ->
+    private fun hitsOf(store: ReadEngine, query: VectorQuery, threads: Int = 1): List<Hit> = store.searchVectors(query, threads) {}.use { r ->
         r.hits.map { Hit(it.docId.raw, it.distance.toRawBits(), it.readJsonAsString()) }
     }
 
@@ -208,6 +215,7 @@ class VectorSearchPropertyTest {
         val label = "$query in a store of ${visible.size} documents"
         val hits = hitsOf(store, query)
         assertEquals(hits, hitsOf(store, query), "$label: the same search twice")
+        for (threads in THREADS) assertEquals(hits, hitsOf(store, query, threads), "$label: on $threads threads")
         stats.searches++
         stats.hits += hits.size
 
@@ -254,6 +262,11 @@ class VectorSearchPropertyTest {
                 if (visible.getValue(hit.docId).vector!!.contentEquals(doc.vector!!)) assertTrue(hit.docId < docId, "$label: tie of $docId with hit ${hit.docId}")
             }
         }
+    }
+
+    private companion object {
+        /** The numbers of threads every search is split across besides one. */
+        val THREADS = listOf(2, 3, 8)
     }
 
     private fun close(a: Float, b: Float, tolerance: Double): Boolean = a == b || (a.isFinite() && b.isFinite() && abs(a.toDouble() - b) <= tolerance)

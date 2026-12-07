@@ -823,6 +823,7 @@ public final class app/oreshkov/delva/StoreOptions {
 	public static final field MAX_DEPTH_LIMIT I
 	public static final field MAX_ENCODER_BUDGET_BYTES I
 	public static final field MAX_IO_PARALLELISM I
+	public static final field MAX_VECTOR_SEARCH_THREADS I
 	public fun <init> ()V
 	public fun <init> (Ljava/lang/Integer;IJJILapp/oreshkov/delva/Durability;ZZ)V
 	public synthetic fun <init> (Ljava/lang/Integer;IJJILapp/oreshkov/delva/Durability;ZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -837,8 +838,10 @@ public final class app/oreshkov/delva/StoreOptions {
 	public final fun getMaxDocumentBytes ()J
 	public final fun getMaxStringBytes ()J
 	public final fun getMmapReads ()Z
+	public final fun getVectorSearchThreads ()I
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+	public final fun withVectorSearchThreads (I)Lapp/oreshkov/delva/StoreOptions;
 }
 
 public final class app/oreshkov/delva/StoreOptions$Companion {

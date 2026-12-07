@@ -10,12 +10,17 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
 
 ### Added
 
+- `StoreOptions.withVectorSearchThreads` (experimental) splits a vector search without a document filter across
+  threads, each comparing the vectors of a range of documents, with the same hits for any number of threads.
 - `delva-cli`: `explain vector <vector>` shows how a vector search would run: how many vectors it would compare,
   the terms of `--where` that narrow them, and whether it would read documents to test the filter.
 
 ### Changed
 
 - `delva-cli`: `explain` is a group, as `search` is: `delva explain <query>` is now `delva explain path <query>`.
+- A vector search scores each vector where its block was read, without copying it out first: a search of every vector
+  takes about a third less time.
+- On Windows, threads that read one index file at once no longer take turns.
 
 ## [0.5.0] - 2026-12-03
 

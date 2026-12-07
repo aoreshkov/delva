@@ -16,6 +16,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -30,16 +31,24 @@ import java.util.concurrent.atomic.AtomicBoolean
  * mapping per segment. The mapping is unmapped when the file is closed, which the LSM does before it deletes a
  * compacted segment, so Windows can delete it. Off by default.
  *
+ * With [concurrentReads], on by default on Windows, a file opened read-only reads through more than one channel when
+ * threads read it at once: Windows' `FileChannel` holds a lock through each positional read, as a read there moves the
+ * file's position, so threads sharing one channel read one after another. Elsewhere a positional read takes no lock.
+ *
  * [openChannel] opens every channel; tests replace it to inject failures.
  */
 internal class JdkFileSystemIo(
     private val mmapReads: Boolean = false,
+    concurrentReads: Boolean? = null,
     private val openChannel: (Path, Array<OpenOption>) -> FileChannel = { path, options -> FileChannel.open(path, *options) },
 ) : FileSystemIo {
     override val isWindows: Boolean = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
 
+    private val concurrentReads: Boolean = concurrentReads ?: isWindows
+
     override fun open(path: Path, mode: OpenMode): FileIo = withoutInterrupts {
         val channel = openChannel(path, mode.openOptions())
+        val concurrent = mode == OpenMode.READ && concurrentReads
         try {
             if (mode == OpenMode.READ && mmapReads) {
                 val size = channel.size()
@@ -51,10 +60,10 @@ internal class JdkFileSystemIo(
                     } catch (_: UnsupportedOperationException) {
                     }
                     channel.close()
-                    return JdkFileIo(path, READ_OPTIONS, openChannel(path, READ_OPTIONS), openChannel)
+                    return JdkFileIo(path, READ_OPTIONS, openChannel(path, READ_OPTIONS), openChannel, concurrent)
                 }
             }
-            JdkFileIo(path, mode.reopenOptions(), channel, openChannel)
+            JdkFileIo(path, mode.reopenOptions(), channel, openChannel, concurrent)
         } catch (t: Throwable) {
             channel.close()
             throw t
@@ -186,27 +195,89 @@ private inline fun <T> withoutInterrupts(block: () -> T): T {
  * a call that finds the channel closed by an interrupt (its own or another thread's) reopens it and runs again, unless
  * [close] closed it. A force can't: an interrupted one loses its result. So it runs on its own thread, which no
  * interrupt reaches, and fails if another thread's interrupt closed the channel while it ran.
+ *
+ * With [concurrentReads], for a file opened read-only, a read that finds the shared channel in use by another read
+ * takes a spare channel instead: an idle one, or one it opens, which it keeps for the next such read. A file read by
+ * one thread at a time keeps its one channel, and [close] closes the spares too.
  */
 private class JdkFileIo(
     override val path: Path,
     private val reopenOptions: Array<OpenOption>,
     @Volatile private var channel: FileChannel,
     private val openChannel: (Path, Array<OpenOption>) -> FileChannel,
+    private val concurrentReads: Boolean = false,
 ) : FileIo {
     private val lock = Any()
 
     @Volatile
     private var closed = false
 
+    /** Whether a read holds the shared channel, with [concurrentReads]. */
+    private val reading = AtomicBoolean()
+
+    /** Idle spare channels, with [concurrentReads]. */
+    private val spares = ConcurrentLinkedQueue<FileChannel>()
+
     override fun read(position: Long, destination: ByteArray, offset: Int, length: Int): Int {
+        if (!concurrentReads) return readFully(position, destination, offset, length) { buffer, at -> call { it.read(buffer, at) } }
+        if (!reading.compareAndSet(false, true)) return readSpare(position, destination, offset, length)
+        try {
+            return readFully(position, destination, offset, length) { buffer, at -> call { it.read(buffer, at) } }
+        } finally {
+            reading.set(false)
+        }
+    }
+
+    private inline fun readFully(position: Long, destination: ByteArray, offset: Int, length: Int, read: (ByteBuffer, Long) -> Int): Int {
         val buffer = ByteBuffer.wrap(destination, offset, length)
         var at = position
         while (buffer.hasRemaining()) {
-            val n = call { it.read(buffer, at) }
+            val n = read(buffer, at)
             if (n < 0) break
             at += n
         }
         return buffer.position() - offset
+    }
+
+    /**
+     * A read through a spare channel. A spare that an interrupt closed is dropped and the read starts over on another,
+     * as a read of the shared channel does; the caller's interrupt flag is set again before it returns.
+     */
+    private fun readSpare(position: Long, destination: ByteArray, offset: Int, length: Int): Int {
+        var interrupted = Thread.interrupted()
+        try {
+            while (true) {
+                val spare = spares.poll() ?: synchronized(lock) {
+                    if (closed) throw ClosedChannelException()
+                    openChannel(path, reopenOptions)
+                }
+                val n = try {
+                    readFully(position, destination, offset, length) { buffer, at -> spare.read(buffer, at) }
+                } catch (e: ClosedChannelException) {
+                    if (Thread.interrupted()) interrupted = true
+                    spare.close()
+                    if (closed) throw e
+                    continue
+                } catch (t: Throwable) {
+                    putBack(spare)
+                    throw t
+                }
+                putBack(spare)
+                return n
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt()
+        }
+    }
+
+    /** Keeps [spare] for the next read, unless [close] ran meanwhile. */
+    private fun putBack(spare: FileChannel) {
+        spares.offer(spare)
+        if (closed) closeSpares()
+    }
+
+    private fun closeSpares() {
+        while (true) (spares.poll() ?: return).close()
     }
 
     override fun write(position: Long, source: ByteArray, offset: Int, length: Int) {
@@ -234,7 +305,11 @@ private class JdkFileIo(
 
     override fun close() = synchronized(lock) {
         closed = true
-        channel.close()
+        try {
+            channel.close()
+        } finally {
+            closeSpares()
+        }
     }
 
     private inline fun <T> call(block: (FileChannel) -> T): T {

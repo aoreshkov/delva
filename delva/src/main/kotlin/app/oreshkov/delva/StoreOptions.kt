@@ -16,9 +16,11 @@ package app.oreshkov.delva
  * | [durability] | [Durability.SyncEachBatch] | |
  * | [compression] | true | |
  * | [mmapReads] | false | |
+ * | [vectorSearchThreads] | 1 | 1 … 256 |
  *
  * Options are values: two instances with the same settings are equal, and [copy] derives a variant, such as
- * `StoreOptions().copy(compression = false)`.
+ * `StoreOptions().copy(compression = false)`. [vectorSearchThreads] is still experimental, so it is set with
+ * [withVectorSearchThreads] instead.
  *
  * - [encoderBudgetBytes]: pending bytes an insert keeps before it writes fragments early; `null` for the default. It
  *   only steers how new inserts are split. Opening a store fails with [IllegalArgumentException] when it is below
@@ -33,18 +35,49 @@ package app.oreshkov.delva
  *   read and leaves the pages to the OS. Off by default: on Windows a mapped file can't be deleted, so a compaction
  *   that retires a mapped segment waits for its readers, and a store that maps far more than the machine's memory
  *   pages harder than it reads. Try it on read-heavy stores whose segments fit in memory.
+ * - [vectorSearchThreads]: threads one vector search compares vectors on (SPEC.md §11.3), set with
+ *   [withVectorSearchThreads].
  */
-public class StoreOptions(
-    public val encoderBudgetBytes: Int? = null,
-    public val maxDepth: Int = 1024,
-    public val maxDocumentBytes: Long = Long.MAX_VALUE,
-    public val maxStringBytes: Long = Long.MAX_VALUE,
-    public val ioParallelism: Int = 16,
-    public val durability: Durability = Durability.SyncEachBatch,
-    public val compression: Boolean = true,
-    public val mmapReads: Boolean = false,
+public class StoreOptions private constructor(
+    // First, so that this constructor's JVM signature differs from the public one.
+    private val vectorThreads: Int,
+    public val encoderBudgetBytes: Int?,
+    public val maxDepth: Int,
+    public val maxDocumentBytes: Long,
+    public val maxStringBytes: Long,
+    public val ioParallelism: Int,
+    public val durability: Durability,
+    public val compression: Boolean,
+    public val mmapReads: Boolean,
 ) {
+    /** Options with these settings, each in the range the class's table gives; [withVectorSearchThreads] sets [vectorSearchThreads]. */
+    public constructor(
+        encoderBudgetBytes: Int? = null,
+        maxDepth: Int = 1024,
+        maxDocumentBytes: Long = Long.MAX_VALUE,
+        maxStringBytes: Long = Long.MAX_VALUE,
+        ioParallelism: Int = 16,
+        durability: Durability = Durability.SyncEachBatch,
+        compression: Boolean = true,
+        mmapReads: Boolean = false,
+    ) : this(1, encoderBudgetBytes, maxDepth, maxDocumentBytes, maxStringBytes, ioParallelism, durability, compression, mmapReads)
+
+    /** Options with every default; the JVM constructor without arguments, which the one above no longer makes. */
+    public constructor() : this(encoderBudgetBytes = null)
+
+    /**
+     * How many threads a vector search without a document filter compares vectors on: the calling thread, and virtual
+     * threads the search starts for the rest, each comparing the vectors of a range of documents. The hits are the same
+     * for every number; 1, the default, starts no thread. More threads shorten a search of a large vector index, as
+     * far as the cores and the memory bandwidth go, and the store splits a search only where each range holds at least
+     * 1 MiB of vectors. A search with a document filter runs on the calling thread alone. Set with
+     * [withVectorSearchThreads].
+     */
+    @ExperimentalDelvaApi
+    public val vectorSearchThreads: Int get() = vectorThreads
+
     init {
+        require(vectorThreads in 1..MAX_VECTOR_SEARCH_THREADS) { "vectorSearchThreads $vectorThreads outside 1..$MAX_VECTOR_SEARCH_THREADS" }
         require(encoderBudgetBytes == null || encoderBudgetBytes in 2 * CreationOptions.MIN_FRAGMENT_BYTES..MAX_ENCODER_BUDGET_BYTES) {
             "encoderBudgetBytes $encoderBudgetBytes outside ${2 * CreationOptions.MIN_FRAGMENT_BYTES}..$MAX_ENCODER_BUDGET_BYTES"
         }
@@ -58,7 +91,7 @@ public class StoreOptions(
     internal fun encoderBudgetBytesFor(fragmentBytes: Int): Int =
         encoderBudgetBytes ?: maxOf(DEFAULT_ENCODER_BUDGET_BYTES, 2 * fragmentBytes)
 
-    /** These options with the given ones changed; the result is validated like a new instance. */
+    /** These options with the given ones changed, [vectorSearchThreads] kept; the result is validated like a new instance. */
     public fun copy(
         encoderBudgetBytes: Int? = this.encoderBudgetBytes,
         maxDepth: Int = this.maxDepth,
@@ -69,17 +102,23 @@ public class StoreOptions(
         compression: Boolean = this.compression,
         mmapReads: Boolean = this.mmapReads,
     ): StoreOptions = StoreOptions(
-        encoderBudgetBytes, maxDepth, maxDocumentBytes, maxStringBytes, ioParallelism, durability, compression, mmapReads,
+        vectorThreads, encoderBudgetBytes, maxDepth, maxDocumentBytes, maxStringBytes, ioParallelism, durability, compression, mmapReads,
+    )
+
+    /** These options with [vectorSearchThreads] set to [threads], from 1 to [MAX_VECTOR_SEARCH_THREADS]. */
+    @ExperimentalDelvaApi
+    public fun withVectorSearchThreads(threads: Int): StoreOptions = StoreOptions(
+        threads, encoderBudgetBytes, maxDepth, maxDocumentBytes, maxStringBytes, ioParallelism, durability, compression, mmapReads,
     )
 
     override fun equals(other: Any?): Boolean =
         other is StoreOptions && other.encoderBudgetBytes == encoderBudgetBytes && other.maxDepth == maxDepth &&
             other.maxDocumentBytes == maxDocumentBytes && other.maxStringBytes == maxStringBytes &&
             other.ioParallelism == ioParallelism && other.durability == durability && other.compression == compression &&
-            other.mmapReads == mmapReads
+            other.mmapReads == mmapReads && other.vectorThreads == vectorThreads
 
     override fun hashCode(): Int = listOf(
-        encoderBudgetBytes, maxDepth, maxDocumentBytes, maxStringBytes, ioParallelism, durability, compression, mmapReads,
+        encoderBudgetBytes, maxDepth, maxDocumentBytes, maxStringBytes, ioParallelism, durability, compression, mmapReads, vectorThreads,
     ).hashCode()
 
     override fun toString(): String = buildString {
@@ -92,6 +131,7 @@ public class StoreOptions(
         append(", durability=").append(durability)
         if (!compression) append(", compression=false")
         if (mmapReads) append(", mmapReads=true")
+        if (vectorThreads != 1) append(", vectorSearchThreads=").append(vectorThreads)
         append(')')
     }
 
@@ -107,5 +147,8 @@ public class StoreOptions(
 
         /** Largest [ioParallelism]. */
         public const val MAX_IO_PARALLELISM: Int = 1024
+
+        /** Largest [vectorSearchThreads]. */
+        public const val MAX_VECTOR_SEARCH_THREADS: Int = 256
     }
 }

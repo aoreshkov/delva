@@ -5,6 +5,7 @@ import app.oreshkov.delva.VectorField
 import app.oreshkov.delva.internal.bytes.BigEndian
 import app.oreshkov.delva.internal.bytes.LittleEndian
 import app.oreshkov.delva.internal.io.FileIo
+import app.oreshkov.delva.internal.vector.VectorDistance
 import app.oreshkov.delva.internal.vector.Vectors
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
@@ -45,15 +46,30 @@ internal object VectorSegments {
      * checks what the numbers mean.
      */
     fun read(cursor: SegmentCursor, values: FloatArray, source: String): Double {
-        val docId = docIdOf(cursor, source)
-        if (cursor.valueExternal || cursor.valueLength != valueBytes(values.size)) {
-            throw CorruptionException(source, "vector of document $docId in ${if (cursor.valueExternal) "an external value" else "${cursor.valueLength} bytes"}, not ${valueBytes(values.size)}")
-        }
+        checkShape(cursor, values.size, source)
         val bytes = cursor.valueBytes
         val at = cursor.valueOffset
-        // One bulk copy, a plain memory copy on a little-endian machine; a search decodes every vector it compares.
+        // One bulk copy, a plain memory copy on a little-endian machine.
         MemorySegment.copy(MemorySegment.ofArray(bytes), LITTLE_ENDIAN_FLOAT, at + SQUARES_BYTES.toLong(), values, 0, values.size)
         return Double.fromBits(LittleEndian.getLong(bytes, at))
+    }
+
+    /**
+     * The distance from [distance]'s query, of [dimensions] numbers, to the cursor's vector, read in place from its
+     * block, as a search does for every vector it compares. Throws [CorruptionException] as [read] does.
+     */
+    fun distance(cursor: SegmentCursor, dimensions: Int, distance: VectorDistance, source: String): Float {
+        checkShape(cursor, dimensions, source)
+        val bytes = cursor.valueBytes
+        val at = cursor.valueOffset
+        return distance.to(bytes, at + SQUARES_BYTES, Double.fromBits(LittleEndian.getLong(bytes, at)))
+    }
+
+    private fun checkShape(cursor: SegmentCursor, dimensions: Int, source: String) {
+        if (cursor.valueExternal || cursor.valueLength != valueBytes(dimensions)) {
+            val docId = docIdOf(cursor, source)
+            throw CorruptionException(source, "vector of document $docId in ${if (cursor.valueExternal) "an external value" else "${cursor.valueLength} bytes"}, not ${valueBytes(dimensions)}")
+        }
     }
 
     private val LITTLE_ENDIAN_FLOAT: ValueLayout.OfFloat = ValueLayout.JAVA_FLOAT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN)

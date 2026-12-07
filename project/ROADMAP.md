@@ -23,8 +23,8 @@ The on-disk format is versioned, and everything below is designed to be addable 
 ## Engine
 
 - **Faster vector search.** Vector search is exact: it compares every candidate's float32 vector, so its time grows
-  with the store, past a tenth of a second at 100,000 vectors of 768 dimensions without a filter
-  ([guide](GUIDE.md#vector-search)). Scans of vectors quantized to 8-bit integers, with the nearest rescored in float32,
+  with the store: at 100,000 vectors of 768 dimensions without a filter, about a tenth of a second on one thread and
+  under half that on eight ([guide](GUIDE.md#vector-search)). Scans of vectors quantized to 8-bit integers, with the nearest rescored in float32,
   would read a quarter of the bytes; an approximate index, with vectors partitioned around centroids trained on what is
   inserted and stored in segments like the other indexes, only after that, and held to a recall threshold against
   exact search. SIMD distances wait for the JDK's Vector API to leave incubation.

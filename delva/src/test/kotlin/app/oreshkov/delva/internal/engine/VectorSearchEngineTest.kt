@@ -13,6 +13,7 @@ import app.oreshkov.delva.VectorMetric
 import app.oreshkov.delva.VectorQuery
 import app.oreshkov.delva.VectorSearchResult
 import app.oreshkov.delva.internal.io.SimulatedFileSystemIo
+import app.oreshkov.delva.internal.query.VectorScan
 import java.nio.file.Files
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
@@ -32,7 +33,7 @@ import kotlinx.coroutines.runBlocking
 /**
  * The vector search of the engine (SPEC.md §11.3) beyond what the property test checks: refusals, `explain`, the filter
  * read only for documents near enough to be hits, snapshot isolation while a long search runs, the version released
- * when a search fails, and the coroutine facade's cancellation.
+ * when a search fails, a search split across threads, and the coroutine facade's cancellation.
  */
 class VectorSearchEngineTest {
     private val field = VectorField("$.v", 2, VectorMetric.EUCLIDEAN)
@@ -213,6 +214,41 @@ class VectorSearchEngineTest {
         store.insertAll(3)
         store.close()
         assertFailsWith<StoreClosedException> { store.search(VectorQuery(floatArrayOf(0f, 0f))) }
+    }
+
+    @Test
+    fun `a search split across threads compares every vector once, and fails as a whole when any range fails`() {
+        val split = EngineOptions(
+            CreationOptions(fragmentBytes = 256).withVectorField(field), StoreOptions(encoderBudgetBytes = 1024), sorterBytes = 4096,
+            keyArenaBytes = 1024, keySeed = 3, log = TestEngines.LOG, backgroundFlush = false,
+            compaction = CompactionOptions(enabled = false, bytesPerSecond = 0, minMergeSegments = 2),
+            vectorSegmentBlockBytes = 256, minVectorRangeBytes = 1,
+        )
+        TestEngines.open(split).use { store ->
+            store.insertAll(2000)
+            store.flush()
+            assertEquals(3, VectorScan.splitPoints(store.indexes.versions.current(), 4, split.minVectorRangeBytes).size)
+            val query = VectorQuery(floatArrayOf(1000f, 0f), k = 7)
+            val one = store.searchVectors(query, threads = 1) {} as EngineVectorSearchResult
+            val four = store.searchVectors(query, threads = 4) {} as EngineVectorSearchResult
+            assertEquals(one.ids(), four.ids())
+            assertEquals(1800L, one.compared)
+            assertEquals(one.compared, four.compared, "the ranges together compare each vector once")
+
+            // A range on a thread of its own fails: the caller gets its exception, once every range has stopped.
+            val version = store.indexes.versions.current()
+            val e = assertFailsWith<IllegalStateException> {
+                store.searchVectors(query, threads = 4) { if (Thread.currentThread().isVirtual) error("stop") }
+            }
+            assertEquals("stop", e.message)
+            store.insert(doc(0))
+            store.flush()
+            assertFalse(version.tryRetain(), "the failed search released the version it read")
+
+            val cancelled = Job().apply { cancel() }
+            assertFailsWith<CancellationException> { store.searchVectors(query, threads = 4) { cancelled.ensureActive() } }
+            assertEquals(one.ids(), store.searchVectors(query, threads = 4) {}.ids(), "the store searches on after the failures")
+        }
     }
 
     @OptIn(ExperimentalPathApi::class)
