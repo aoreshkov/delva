@@ -21,6 +21,7 @@ import java.nio.channels.WritableByteChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -194,7 +195,8 @@ class JdkFileSystemIoTest {
     @Test
     fun `interrupts of the threads that share a handle don't fail their reads`() = withTempDir { dir ->
         val opened = AtomicInteger()
-        val io = JdkFileSystemIo(openChannel = { path, options -> opened.incrementAndGet(); FileChannel.open(path, *options) })
+        // One channel, so that every open after the first is a reopen.
+        val io = JdkFileSystemIo(concurrentReads = false, openChannel = { path, options -> opened.incrementAndGet(); FileChannel.open(path, *options) })
         val content = Random(1).nextBytes(1 shl 20)
         io.open(dir.resolve("f"), OpenMode.CREATE_NEW).use { it.write(0, content, 0, content.size) }
         io.open(dir.resolve("f"), OpenMode.READ).use { f ->
@@ -223,11 +225,53 @@ class JdkFileSystemIoTest {
     }
 
     @Test
+    fun `threads reading a file at once read through spare channels, which survive interrupts and close with the file`() = withTempDir { dir ->
+        val channels = ConcurrentLinkedQueue<FileChannel>()
+        val io = JdkFileSystemIo(concurrentReads = true, openChannel = { path, options -> FileChannel.open(path, *options).also { channels += it } })
+        val content = Random(2).nextBytes(1 shl 20)
+        io.open(dir.resolve("f"), OpenMode.CREATE_NEW).use { it.write(0, content, 0, content.size) }
+        val f = io.open(dir.resolve("f"), OpenMode.READ)
+        val bytes = ByteArray(content.size)
+        repeat(3) { assertEquals(content.size, f.read(0, bytes, 0, bytes.size)) }
+        assertEquals(2, channels.size, "one thread at a time reads through the one channel")
+
+        val failure = AtomicReference<Throwable>()
+        val stop = System.nanoTime() + 10_000_000_000L
+        val reads = AtomicInteger()
+        fun done() = failure.get() != null || (channels.size > 4 && reads.get() > 200) || System.nanoTime() > stop
+        val readers = List(8) {
+            thread {
+                val mine = ByteArray(content.size)
+                try {
+                    while (!done()) {
+                        Thread.interrupted()
+                        assertEquals(content.size, f.read(0, mine, 0, mine.size))
+                        assertContentEquals(content, mine)
+                        reads.incrementAndGet()
+                    }
+                } catch (t: Throwable) {
+                    failure.compareAndSet(null, t)
+                }
+            }
+        }
+        while (!done()) for (reader in readers) reader.interrupt()
+        readers.forEach { it.join() }
+        failure.get()?.let { throw it }
+        assertTrue(channels.size > 4, "threads that read at once opened spare channels: ${channels.size}")
+        f.close()
+        assertTrue(channels.none { it.isOpen }, "closing the file closes every channel it opened")
+        assertFailsWith<ClosedChannelException> { f.read(0, bytes, 0, 1) }
+        // JUnit runs only test methods that return nothing.
+        Unit
+    }
+
+    @Test
     fun `a closed handle stays closed`() = withTempDir { dir ->
         val f = JdkFileSystemIo().open(dir.resolve("f"), OpenMode.CREATE_NEW)
         f.close()
         assertFailsWith<ClosedChannelException> { f.read(0, ByteArray(1), 0, 1) }
         assertFailsWith<ClosedChannelException> { f.force(false) }
+        Unit
     }
 
     @Test

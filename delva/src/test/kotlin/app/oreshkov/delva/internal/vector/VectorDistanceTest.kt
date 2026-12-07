@@ -1,6 +1,7 @@
 package app.oreshkov.delva.internal.vector
 
 import app.oreshkov.delva.VectorMetric
+import app.oreshkov.delva.internal.bytes.LittleEndian
 import app.oreshkov.delva.internal.query.TopK
 import kotlin.math.sqrt
 import kotlin.random.Random
@@ -8,9 +9,22 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** Distances under each metric (SPEC.md §11.3), at the edges of float32, and the top-k heap that orders them. */
+/**
+ * Distances under each metric (SPEC.md §11.3), at the edges of float32, and the top-k heap that orders them. Every
+ * distance is taken from the vector's `FloatArray` and from its bytes as a segment stores them, which must agree to the
+ * bit.
+ */
 class VectorDistanceTest {
-    private fun distance(metric: VectorMetric, q: FloatArray, v: FloatArray): Float = VectorDistance(metric, q).to(v, Vectors.squares(v))
+    private fun distance(metric: VectorMetric, q: FloatArray, v: FloatArray): Float {
+        val distance = VectorDistance(metric, q)
+        val squares = Vectors.squares(v)
+        val fromArray = distance.to(v, squares)
+        // At an odd offset, as a vector sits in a block after its key and the entry's header.
+        val bytes = ByteArray(3 + 4 * v.size + 5)
+        for (i in v.indices) LittleEndian.putInt(bytes, 3 + 4 * i, v[i].toRawBits())
+        assertEquals(fromArray.toRawBits(), distance.to(bytes, 3, squares).toRawBits(), "$metric from bytes")
+        return fromArray
+    }
 
     @Test
     fun `each metric gives the distance SPEC defines`() {
@@ -84,5 +98,22 @@ class VectorDistanceTest {
             assertEquals(expected, List(top.size) { top.distances[it] to top.docIds[it] }, "k = $k")
         }
         assertTrue(!TopK(1).also { it.add(1f, 5) }.admits(1f, 6))
+    }
+
+    @Test
+    fun `the top k of the top k of each range are the top k of all`() {
+        val random = Random(37)
+        for (k in listOf(1, 3, 64, 200)) {
+            val all = List(500) { random.nextInt(40).toFloat() to it.toLong() }
+            val merged = TopK(k)
+            for (range in all.chunked(random.nextInt(1, 200))) {
+                val top = TopK(k)
+                for ((d, docId) in range) if (top.admits(d, docId)) top.add(d, docId)
+                merged.addAll(top)
+            }
+            merged.sort()
+            val expected = all.sortedWith(compareBy({ it.first }, { it.second })).take(k)
+            assertEquals(expected, List(merged.size) { merged.distances[it] to merged.docIds[it] }, "k = $k")
+        }
     }
 }

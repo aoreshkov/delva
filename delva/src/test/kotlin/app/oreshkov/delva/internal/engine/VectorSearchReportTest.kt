@@ -28,8 +28,10 @@ import kotlin.test.assertEquals
  * a larger one, as every index of the default grid is, it reads from the operating system's page cache each time. Runs
  * under `reportTest`, not `check`.
  * `-Ddelva.report.vectors=<n,…>` sets the numbers of documents (10000,100000 by default) and
- * `-Ddelva.report.dimensions=<d,…>` the dimensions (384,768,1536), and `-Ddelva.report.vectorBlockBytes=<b,…>` the
- * target sizes of vector segment blocks to compare (the engine's default alone by default).
+ * `-Ddelva.report.dimensions=<d,…>` the dimensions (384,768,1536), `-Ddelva.report.vectorBlockBytes=<b,…>` the
+ * target sizes of vector segment blocks to compare (the engine's default alone by default), and
+ * `-Ddelva.report.vectorThreads=<t,…>` the [StoreOptions.vectorSearchThreads] to measure each store with (1 by default),
+ * a row each.
  */
 @OptIn(ExperimentalDelvaApi::class)
 class VectorSearchReportTest {
@@ -39,30 +41,34 @@ class VectorSearchReportTest {
         val dimensionsList = (System.getProperty("delva.report.dimensions") ?: "384,768,1536").split(',').map { it.trim().toInt() }
         val blockSizes = System.getProperty("delva.report.vectorBlockBytes")?.split(',')?.map { it.trim().toInt() }
             ?: listOf(EngineOptions().vectorSegmentBlockBytes)
+        val threadCounts = (System.getProperty("delva.report.vectorThreads") ?: "1").split(',').map { it.trim().toInt() }
         val rows = ArrayList<String>()
         for (dimensions in dimensionsList) {
             for ((c, count) in counts.withIndex()) {
                 for ((b, blockBytes) in blockSizes.withIndex()) {
-                    val withVectors = measure(count, dimensions, blockBytes, vectorField = true)
-                    val without = if (c == 0 && b == 0) measure(count, dimensions, blockBytes, vectorField = false) else null
-                    rows += "| %,d | %d | %d | %,.0f | %,.0f | %s | %s |".format(
-                        count, dimensions, blockBytes shr 10, withVectors.indexBytes / (1 shl 20).toDouble(),
-                        count / (withVectors.insertNanos / 1e9), without?.let { "%,.0f".format(count / (it.insertNanos / 1e9)) } ?: "",
-                        withVectors.millis.joinToString(" | ") { "%.2f".format(it) },
-                    )
+                    val withVectors = measure(count, dimensions, blockBytes, vectorField = true, threadCounts)
+                    val without = if (c == 0 && b == 0) measure(count, dimensions, blockBytes, vectorField = false, threadCounts) else null
+                    for ((t, threads) in threadCounts.withIndex()) {
+                        rows += "| %,d | %d | %d | %d | %,.0f | %,.0f | %s | %s |".format(
+                            count, dimensions, blockBytes shr 10, threads, withVectors.indexBytes / (1 shl 20).toDouble(),
+                            count / (withVectors.insertNanos / 1e9), without?.let { "%,.0f".format(count / (it.insertNanos / 1e9)) } ?: "",
+                            withVectors.millis[t].joinToString(" | ") { "%.2f".format(it) },
+                        )
+                    }
                 }
             }
         }
         println(
             "\nVector search: unit-length Gaussian vectors under COSINE, top $TOP_K, median of $SEARCHES searches; " +
-                "block cache ${EngineOptions().blockCacheBytes shr 20} MiB of a ${Runtime.getRuntime().maxMemory() shr 20} MiB heap\n\n" +
-                "| Documents | Dimensions | Vector block KiB | Vector index MiB | Inserts/s | Inserts/s without a vector field | " +
+                "block cache ${EngineOptions().blockCacheBytes shr 20} MiB of a ${Runtime.getRuntime().maxMemory() shr 20} MiB heap; " +
+                "only the unfiltered search uses more than one thread\n\n" +
+                "| Documents | Dimensions | Vector block KiB | Threads | Vector index MiB | Inserts/s | Inserts/s without a vector field | " +
                 listOf("", ", mmap").joinToString(" | ") { m -> "Top $TOP_K ms$m | " + FILTERS.joinToString(" | ") { "${it.first}% filter ms$m" } } +
-                " |\n" + "|---".repeat(6 + 2 * (1 + FILTERS.size)) + "|\n" + rows.joinToString("\n"),
+                " |\n" + "|---".repeat(7 + 2 * (1 + FILTERS.size)) + "|\n" + rows.joinToString("\n"),
         )
     }
 
-    private fun measure(count: Int, dimensions: Int, blockBytes: Int, vectorField: Boolean): Measured {
+    private fun measure(count: Int, dimensions: Int, blockBytes: Int, vectorField: Boolean, threadCounts: List<Int>): Measured {
         val dir = Files.createTempDirectory("delva-vector-report")
         try {
             val field = VectorField("$.embedding", dimensions, VectorMetric.COSINE)
@@ -83,23 +89,27 @@ class VectorSearchReportTest {
                     // Settle the LSM: one vector segment, as a store that has been idle has.
                 }
             }
-            if (!vectorField) return Measured(insertNanos, 0, DoubleArray(0))
+            if (!vectorField) return Measured(insertNanos, 0, emptyList())
             val indexBytes = Files.list(dir.resolve("index")).use { files -> files.filter { it.fileName.toString().startsWith("vector-") }.mapToLong { Files.size(it) }.sum() }
             val query = VectorQuery(unitGaussian(random, dimensions), k = TOP_K)
             val queries = listOf(query) + FILTERS.map { query.withDocumentFilter(DocumentFilter.compile(it.second)) }
-            val millis = DoubleArray(2 * queries.size)
-            for ((m, mmap) in listOf(false, true).withIndex()) {
-                Engine.open(dir, EngineOptions(creation, StoreOptions(mmapReads = mmap)), JdkFileSystemIo(mmapReads = mmap)).use { store ->
-                    for ((q, vq) in queries.withIndex()) {
-                        // Warm-up, so that the first rows don't measure the compiler.
-                        repeat(WARMUPS) { store.search(vq).use { assertEquals(TOP_K, it.hits.size) } }
-                        millis[queries.size * m + q] = LongArray(SEARCHES) {
-                            val start = System.nanoTime()
-                            store.search(vq).use { r -> r.hits.size }
-                            System.nanoTime() - start
-                        }.sorted()[SEARCHES / 2] / 1e6
+            val millis = threadCounts.map { threads ->
+                val millis = DoubleArray(2 * queries.size)
+                for ((m, mmap) in listOf(false, true).withIndex()) {
+                    val options = EngineOptions(creation, StoreOptions(mmapReads = mmap).withVectorSearchThreads(threads))
+                    Engine.open(dir, options, JdkFileSystemIo(mmapReads = mmap)).use { store ->
+                        for ((q, vq) in queries.withIndex()) {
+                            // Warm-up, so that the first rows don't measure the compiler.
+                            repeat(WARMUPS) { store.search(vq).use { assertEquals(TOP_K, it.hits.size) } }
+                            millis[queries.size * m + q] = LongArray(SEARCHES) {
+                                val start = System.nanoTime()
+                                store.search(vq).use { r -> r.hits.size }
+                                System.nanoTime() - start
+                            }.sorted()[SEARCHES / 2] / 1e6
+                        }
                     }
                 }
+                millis
             }
             return Measured(insertNanos, indexBytes, millis)
         } finally {
@@ -129,7 +139,8 @@ class VectorSearchReportTest {
         return json.append("]}").toString().toByteArray()
     }
 
-    private class Measured(val insertNanos: Long, val indexBytes: Long, val millis: DoubleArray)
+    /** [millis] holds, for each number of threads, the searches' latencies in the order of the table's columns. */
+    private class Measured(val insertNanos: Long, val indexBytes: Long, val millis: List<DoubleArray>)
 
     private companion object {
         const val TOP_K = 10

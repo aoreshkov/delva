@@ -66,6 +66,8 @@ import app.oreshkov.delva.internal.query.PathSearch
 import app.oreshkov.delva.internal.query.QueryExecutor
 import app.oreshkov.delva.internal.query.QueryTerm
 import app.oreshkov.delva.internal.query.StoredDocument
+import app.oreshkov.delva.internal.query.SplitVectorSearch
+import app.oreshkov.delva.internal.query.TopK
 import app.oreshkov.delva.internal.query.VectorScan
 import app.oreshkov.delva.internal.query.VectorSearch
 import app.oreshkov.delva.internal.split.SpillFiles
@@ -257,9 +259,10 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
 
     /**
      * The vector [search], which also runs [checkpoint] every [VectorSearch.CHECK_EVERY] steps of its merge: a caller
-     * whose wait was cancelled throws from it to stop a long scan.
+     * whose wait was cancelled throws from it to stop a long scan. A search without a filter is split across [threads];
+     * tests set them per search.
      */
-    fun searchVectors(query: VectorQuery, checkpoint: () -> Unit): VectorSearchResult {
+    fun searchVectors(query: VectorQuery, threads: Int = options.vectorSearchThreads, checkpoint: () -> Unit): VectorSearchResult {
         checkUsable()
         val field = vectorFieldFor(query)
         val filter = query.documentFilter?.let(::normalized)
@@ -303,16 +306,44 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
             // out every other block, the postings the next query needs among them, only to be pushed out itself
             // before the next scan comes back to it.
             val admit = version.vectorSegments.sumOf { it.reader.fileBytes } <= blockCache.capacityBytes / 2
-            val search = VectorSearch(
-                VectorScan(version, field.dimensions, admit), candidates, snapshot.visibility, VectorDistance(field.metric, query.queryValues),
-                query.k, query.maxDistance, accept,
-            ) {
+            val distance = VectorDistance(field.metric, query.queryValues)
+            val checked = {
                 checkUsable()
                 checkpoint()
             }
-            val top = search.run()
+            // Only a search without a filter is split: the filter's sources and the document reads it makes aren't
+            // thread-safe, and a range admits hits against its own k nearest, which would read more documents.
+            val splits = if (filter == null && threads > 1) {
+                VectorScan.splitPoints(version, threads, options.minVectorRangeBytes)
+            } else {
+                LongArray(0)
+            }
+            val top: TopK
+            val compared: Long
+            val filterTests: Long
+            if (splits.isEmpty()) {
+                val search = VectorSearch(
+                    VectorScan(version, field.dimensions, admit), candidates, snapshot.visibility, distance, query.k, query.maxDistance, accept,
+                    checkpoint = checked,
+                )
+                top = search.run()
+                compared = search.compared
+                filterTests = search.filterTests
+            } else {
+                val split = SplitVectorSearch(query.k)
+                top = split.run(splits.size + 1, checked) { range, rangeCheckpoint ->
+                    val start = if (range == 0) 0 else splits[range - 1]
+                    val end = if (range == splits.size) Long.MAX_VALUE else splits[range]
+                    VectorSearch(
+                        VectorScan(version, field.dimensions, admit, start), EveryDocument(), snapshot.visibility, distance, query.k, query.maxDistance,
+                        accept = null, start, end, rangeCheckpoint,
+                    )
+                }
+                compared = split.compared
+                filterTests = split.filterTests
+            }
             val types = TypeIndexView(version, snapshot.visibility, snapshot.lsn)
-            EngineVectorSearchResult(this, snapshot, version, fragments, types, keysOf(version), dictionaryOf(version), search, top)
+            EngineVectorSearchResult(this, snapshot, version, fragments, types, keysOf(version), dictionaryOf(version), compared, filterTests, top)
         }
     }
 

@@ -70,9 +70,10 @@ internal class SegmentReader private constructor(
      * A cursor over the segment. With [admit] false, a block it reads that isn't cached already isn't added to the
      * cache either: a scan of a large segment then leaves the cache as it found it. With [readAheadBytes], moving on
      * to the next block reads it and the blocks after it, up to that many bytes, in one I/O; a mapped file doesn't,
-     * as it has no system call to save and the run would only be copied twice.
+     * as it has no system call to save and the run would only be copied twice. [reuseRun] is [SegmentCursor]'s.
      */
-    fun cursor(admit: Boolean = true, readAheadBytes: Int = 0): SegmentCursor = SegmentCursor(this, admit, if (file.mapped) 0 else readAheadBytes)
+    fun cursor(admit: Boolean = true, readAheadBytes: Int = 0, reuseRun: Boolean = false): SegmentCursor =
+        SegmentCursor(this, admit, if (file.mapped) 0 else readAheadBytes, reuseRun)
 
     /**
      * Reads every bloom page through its CRC check; a filter kept on the heap was checked when the segment
@@ -94,6 +95,9 @@ internal class SegmentReader private constructor(
         }
         return lo
     }
+
+    /** The last key of block [i], which the caller must not change. */
+    internal fun lastKeyOf(i: Int): ByteArray = lastKeys[i]
 
     /** Whether every key of block [i] is before the target. */
     internal fun blockEndsBefore(i: Int, target: ByteArray, offset: Int, length: Int): Boolean {
@@ -125,35 +129,62 @@ internal class SegmentReader private constructor(
      * out of them. A scan through small blocks then makes as few reads as one through large ones, and a block it
      * skips is never checked.
      */
-    internal fun readRun(first: Int, count: Int): ByteArray {
+    internal fun readRun(first: Int, count: Int): ByteArray = ByteArray(runBytes(first, count)).also { readRunInto(first, count, it) }
+
+    /** Bytes of [count] blocks from [first] on. */
+    internal fun runBytes(first: Int, count: Int): Int {
         val start = blockOffsets[first]
-        return read(start, (blockOffsets[first + count - 1] + blockLengths[first + count - 1] - start).toInt())
+        return (blockOffsets[first + count - 1] + blockLengths[first + count - 1] - start).toInt()
+    }
+
+    /** Reads what [readRun] does into the start of [run], which has room for [runBytes]. */
+    internal fun readRunInto(first: Int, count: Int, run: ByteArray) {
+        val start = blockOffsets[first]
+        try {
+            file.readFully(start, run, 0, runBytes(first, count))
+        } catch (e: IOException) {
+            throw unreadable("$source@$start", "unreadable", e)
+        }
     }
 
     /** Block [i] as [block] gives it, taken from [run], which [readRun] read from block [runFirst] on. */
     internal fun blockIn(i: Int, run: ByteArray, runFirst: Int, admit: Boolean): ByteArray {
         val offset = blockOffsets[i]
         cache.get(cacheKey(offset))?.let { return it }
-        val at = (offset - blockOffsets[runFirst]).toInt()
+        val at = offsetIn(i, runFirst)
         return verified(i, run.copyOfRange(at, at + blockLengths[i]), admit)
     }
 
+    /** Where block [i] starts in a run that [readRun] read from block [runFirst] on. */
+    internal fun offsetIn(i: Int, runFirst: Int): Int = (blockOffsets[i] - blockOffsets[runFirst]).toInt()
+
+    /** The length of block [i], trailer included. */
+    internal fun blockLength(i: Int): Int = blockLengths[i]
+
     /** Checks the bytes of block [i] read from the file; adds them to the cache if [admit]. */
     private fun verified(i: Int, bytes: ByteArray, admit: Boolean): ByteArray {
+        verify(i, bytes, 0)
+        if (admit) cache.put(cacheKey(blockOffsets[i]), bytes)
+        return bytes
+    }
+
+    /**
+     * Checks the bytes of block [i] read from the file, at [at] in [bytes], without copying them: a scan that keeps no
+     * block reads each one where its run put it. Throws [CorruptionException] when they aren't sound.
+     */
+    internal fun verify(i: Int, bytes: ByteArray, at: Int) {
         val offset = blockOffsets[i]
         val length = blockLengths[i]
-        if (Crc32c.of(bytes, 0, length - 4) != LittleEndian.getInt(bytes, length - 4)) throw CorruptionException("$source@$offset", "block checksum mismatch")
-        val restarts = LittleEndian.getInt(bytes, length - 8)
+        if (Crc32c.of(bytes, at, length - 4) != LittleEndian.getInt(bytes, at + length - 4)) throw CorruptionException("$source@$offset", "block checksum mismatch")
+        val restarts = LittleEndian.getInt(bytes, at + length - 8)
         val entriesEnd = length.toLong() - 8 - 4L * restarts
         if (restarts < 1 || entriesEnd <= 0) throw CorruptionException("$source@$offset", "$restarts restart points in a $length-byte block")
         var previous = -1
         for (r in 0 until restarts) {
-            val at = LittleEndian.getInt(bytes, entriesEnd.toInt() + 4 * r)
-            if (at <= previous || at >= entriesEnd || (r == 0 && at != 0)) throw CorruptionException("$source@$offset", "restart point $at")
-            previous = at
+            val restart = LittleEndian.getInt(bytes, at + entriesEnd.toInt() + 4 * r)
+            if (restart <= previous || restart >= entriesEnd || (r == 0 && restart != 0)) throw CorruptionException("$source@$offset", "restart point $restart")
+            previous = restart
         }
-        if (admit) cache.put(cacheKey(offset), bytes)
-        return bytes
     }
 
     /** The verified payload of the external value chunk at [offset] with [length] payload bytes. */
@@ -294,9 +325,18 @@ internal class SegmentReader private constructor(
  * it holds keeps it rather than fetching it again. Blocks it reads go into the cache only with [admit]. With
  * [readAheadBytes], a move to the block after the current one that isn't cached reads the run of blocks starting there
  * in one I/O and holds it (at most [readAheadBytes]), taking the next blocks out of it; a seek further away reads one
- * block. Reusable; not thread-safe.
+ * block. A block taken from the run that isn't to be cached is checked and read where it lies, not copied out first.
+ *
+ * With [reuseRun], every run is read into one buffer, so [valueBytes] of an entry are good only until the cursor moves
+ * to another block: for a scan that uses each value before it moves on, which then allocates nothing per run.
+ * Without it, [valueBytes] never change. Reusable; not thread-safe.
  */
-internal class SegmentCursor(private val segment: SegmentReader, private val admit: Boolean = true, private val readAheadBytes: Int = 0) {
+internal class SegmentCursor(
+    private val segment: SegmentReader,
+    private val admit: Boolean = true,
+    private val readAheadBytes: Int = 0,
+    private val reuseRun: Boolean = false,
+) {
     /** Key of the current entry: `key.array[0, key.size)`. */
     val key = GrowableBytes(64)
 
@@ -322,19 +362,27 @@ internal class SegmentCursor(private val segment: SegmentReader, private val adm
     private var runFirst = 0
     private var runCount = 0
 
+    /** The buffer runs are read into with [reuseRun]. */
+    private var runBuffer = EMPTY
+
     /** Where errors in the current block point; built once per block, not once per entry. */
     private var blockSource = segment.source
+
+    /** The current block: `bytes[blockStart, blockEnd)`, the whole array unless it was read in place from a run. */
     private var bytes = EMPTY
+    private var blockStart = 0
+    private var blockEnd = 0
+
+    /** Positions are indexes into [bytes]. */
     private var position = 0
     private var entriesEnd = 0
     private var entryIndex = 0
     private val reader = ByteReader(EMPTY)
 
-    // The best floor candidate while scanning.
+    // The best floor candidate while scanning; offsets from the start of its block, which may be read again elsewhere.
     private val savedKey = GrowableBytes(64)
     private var savedLength = 0
     private var savedExternal = false
-    private var savedBytes = EMPTY
     private var savedOffset = 0
     private var savedExternalOffset = 0L
     private var savedBlock = -1
@@ -378,7 +426,7 @@ internal class SegmentCursor(private val segment: SegmentReader, private val adm
     fun first(): Boolean {
         if (segment.blockCount == 0) return invalid()
         loadBlock(0)
-        position = 0
+        position = blockStart
         entryIndex = 0
         key.clear()
         return decodeNext() || corruptEmpty()
@@ -389,7 +437,7 @@ internal class SegmentCursor(private val segment: SegmentReader, private val adm
         if (position < entriesEnd) return decodeNext()
         if (blockIndex + 1 >= segment.blockCount) return invalid()
         loadBlock(blockIndex + 1)
-        position = 0
+        position = blockStart
         entryIndex = 0
         key.clear()
         return decodeNext() || corruptEmpty()
@@ -438,7 +486,7 @@ internal class SegmentCursor(private val segment: SegmentReader, private val adm
 
     private fun lastOf(b: Int): Boolean {
         loadBlock(b)
-        position = 0
+        position = blockStart
         entryIndex = 0
         key.clear()
         while (decodeNext()) save()
@@ -451,7 +499,7 @@ internal class SegmentCursor(private val segment: SegmentReader, private val adm
      * nothing yet. Returns false when even the first key is after the target.
      */
     private fun seekRestart(target: ByteArray, offset: Int, length: Int): Boolean {
-        val restarts = LittleEndian.getInt(bytes, bytes.size - 8)
+        val restarts = LittleEndian.getInt(bytes, blockEnd - 8)
         var lo = 0
         var hi = restarts - 1
         var best = -1
@@ -475,28 +523,52 @@ internal class SegmentCursor(private val segment: SegmentReader, private val adm
         return best >= 0
     }
 
-    private fun restartOffset(r: Int): Int = LittleEndian.getInt(bytes, entriesEnd + 4 * r)
+    /** Where restart point [r] of the current block is in [bytes]. */
+    private fun restartOffset(r: Int): Int = blockStart + LittleEndian.getInt(bytes, entriesEnd + 4 * r)
 
     private fun loadBlock(b: Int) {
         // Blocks never change, so the one held is still the block; a block read past the cache isn't fetched twice.
         if (b == blockIndex && bytes !== EMPTY) return
-        bytes = when {
-            b >= runFirst && b < runFirst + runCount -> segment.blockIn(b, run, runFirst, admit)
-            readAheadBytes > 0 && b == blockIndex + 1 -> segment.cachedBlock(b) ?: readAhead(b)
-            else -> segment.block(b, admit)
+        when {
+            b >= runFirst && b < runFirst + runCount -> fromRun(b)
+            readAheadBytes > 0 && b == blockIndex + 1 -> segment.cachedBlock(b)?.let(::whole) ?: readAhead(b)
+            else -> whole(segment.block(b, admit))
         }
         blockSource = "${segment.source} block $b"
         blockIndex = b
-        entriesEnd = bytes.size - 8 - 4 * LittleEndian.getInt(bytes, bytes.size - 8)
+        entriesEnd = blockEnd - 8 - 4 * LittleEndian.getInt(bytes, blockEnd - 8)
     }
 
-    private fun readAhead(b: Int): ByteArray {
+    private fun whole(block: ByteArray) {
+        bytes = block
+        blockStart = 0
+        blockEnd = block.size
+    }
+
+    /** Block [b] of the run: in place, unless the cache holds it or it goes into the cache, which keeps whole blocks. */
+    private fun fromRun(b: Int) {
+        if (admit) return whole(segment.blockIn(b, run, runFirst, admit = true))
+        segment.cachedBlock(b)?.let { return whole(it) }
+        val at = segment.offsetIn(b, runFirst)
+        segment.verify(b, run, at)
+        bytes = run
+        blockStart = at
+        blockEnd = at + segment.blockLength(b)
+    }
+
+    private fun readAhead(b: Int) {
         val count = segment.runLength(b, readAheadBytes)
-        if (count == 1) return segment.block(b, admit)
-        run = segment.readRun(b, count)
+        if (count == 1) return whole(segment.block(b, admit))
+        if (reuseRun) {
+            if (runBuffer.size < readAheadBytes) runBuffer = ByteArray(readAheadBytes)
+            segment.readRunInto(b, count, runBuffer)
+            run = runBuffer
+        } else {
+            run = segment.readRun(b, count)
+        }
         runFirst = b
         runCount = count
-        return segment.blockIn(b, run, b, admit)
+        fromRun(b)
     }
 
     private fun decodeNext(): Boolean {
@@ -509,15 +581,15 @@ internal class SegmentCursor(private val segment: SegmentReader, private val adm
         val shared = reader.readVarInt(key.size)
         if (entryIndex % SegmentFormat.RESTART_INTERVAL == 0) {
             val r = entryIndex / SegmentFormat.RESTART_INTERVAL
-            if (r >= LittleEndian.getInt(bytes, bytes.size - 8) || restartOffset(r) != at || shared != 0) {
-                throw CorruptionException("${segment.source} block $blockIndex@$at", "entry $entryIndex isn't at its restart point")
+            if (r >= LittleEndian.getInt(bytes, blockEnd - 8) || restartOffset(r) != at || shared != 0) {
+                throw CorruptionException("${segment.source} block $blockIndex@${at - blockStart}", "entry $entryIndex isn't at its restart point")
             }
         }
         entryIndex++
         val suffix = reader.readVarInt(reader.remaining)
         val info = reader.readVarLong()
         val length = info ushr 1
-        if (length > Int.MAX_VALUE) throw CorruptionException("${segment.source} block $blockIndex@$at", "value of $length bytes")
+        if (length > Int.MAX_VALUE) throw CorruptionException("${segment.source} block $blockIndex@${at - blockStart}", "value of $length bytes")
         key.truncate(shared)
         val suffixAt = reader.position
         reader.skip(suffix)
@@ -526,7 +598,7 @@ internal class SegmentCursor(private val segment: SegmentReader, private val adm
         valueExternal = info and 1L != 0L
         if (valueExternal) {
             externalOffset = reader.readVarLong()
-            segment.checkExternal(externalOffset, length, "${segment.source} block $blockIndex@$at")
+            segment.checkExternal(externalOffset, length, "${segment.source} block $blockIndex@${at - blockStart}")
             valueBytes = EMPTY
         } else {
             valueBytes = bytes
@@ -546,11 +618,10 @@ internal class SegmentCursor(private val segment: SegmentReader, private val adm
         savedKey.writeBytes(key.array, 0, key.size)
         savedLength = valueLength
         savedExternal = valueExternal
-        savedBytes = valueBytes
-        savedOffset = valueOffset
+        savedOffset = valueOffset - blockStart
         savedExternalOffset = externalOffset
         savedBlock = blockIndex
-        savedPosition = position
+        savedPosition = position - blockStart
         savedEntryIndex = entryIndex
     }
 
@@ -558,13 +629,13 @@ internal class SegmentCursor(private val segment: SegmentReader, private val adm
     private fun restore() {
         key.clear()
         key.writeBytes(savedKey.array, 0, savedKey.size)
+        if (blockIndex != savedBlock) loadBlock(savedBlock)
         valueLength = savedLength
         valueExternal = savedExternal
-        valueBytes = savedBytes
-        valueOffset = savedOffset
+        valueBytes = if (savedExternal) EMPTY else bytes
+        valueOffset = blockStart + savedOffset
         externalOffset = savedExternalOffset
-        if (blockIndex != savedBlock) loadBlock(savedBlock)
-        position = savedPosition
+        position = blockStart + savedPosition
         entryIndex = savedEntryIndex
         valid = true
     }

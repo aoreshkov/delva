@@ -254,19 +254,28 @@ Exact search compares every candidate's vector, so its time grows with the numbe
 top 10, measured on the same machine, with each vector index read from the operating system's page cache rather than
 the store's own:
 
-| Vectors | Dimensions | Vector index | All | 1% filter | 10% filter | All, `mmapReads` |
-|---|---|---|---|---|---|---|
-| 10,000 | 384 | 15 MiB | 8.8 ms | 1.7 ms | 6.1 ms | 3.6 ms |
-| 100,000 | 384 | 148 MiB | 75 ms | 5.4 ms | 49 ms | 41 ms |
-| 10,000 | 768 | 30 MiB | 14 ms | 0.7 ms | 4.3 ms | 7.5 ms |
-| 100,000 | 768 | 296 MiB | 156 ms | 5.8 ms | 56 ms | 78 ms |
-| 10,000 | 1,536 | 59 MiB | 32 ms | 1.0 ms | 4.8 ms | 15 ms |
-| 100,000 | 1,536 | 590 MiB | 280 ms | 5.9 ms | 50 ms | 149 ms |
+| Vectors | Dimensions | Vector index | All | 1% filter | 10% filter | All, `mmapReads` | All, 8 threads |
+|---|---|---|---|---|---|---|---|
+| 10,000 | 384 | 15 MiB | 5.9 ms | 1.8 ms | 7.4 ms | 3.8 ms | 2.8 ms |
+| 100,000 | 384 | 148 MiB | 51 ms | 5.4 ms | 49 ms | 39 ms | 39 ms |
+| 10,000 | 768 | 30 MiB | 8.9 ms | 0.6 ms | 3.9 ms | 6.9 ms | 5.9 ms |
+| 100,000 | 768 | 296 MiB | 97 ms | 5.7 ms | 46 ms | 72 ms | 44 ms |
+| 10,000 | 1,536 | 59 MiB | 18 ms | 0.7 ms | 4.5 ms | 14 ms | 5.6 ms |
+| 100,000 | 1,536 | 590 MiB | 195 ms | 6.3 ms | 50 ms | 160 ms | 126 ms |
 
 A store keeps an index of up to 1/64 of the heap, and 32 MiB at most, in its own cache, and searches it faster still.
-[`mmapReads`](#limits-and-sizing) cuts the time of a larger one by about half. So exact search suits stores of up to
-about 100,000 vectors where 0.1 to 0.3 seconds per search is fine, and larger ones whose searches are filtered. Past
-that, it is too slow: faster scans and an approximate index are on the [roadmap](ROADMAP.md#engine).
+[`mmapReads`](#limits-and-sizing) cuts the time of a larger one by a quarter or more.
+
+**Threads.** A search compares vectors on the calling thread alone unless the store is opened with
+`StoreOptions().withVectorSearchThreads(n)` (experimental): then a search without a document filter splits the vector
+index into up to `n` ranges of documents and compares them at once, the calling thread taking one and virtual threads
+the others. The hits are the same for every `n`. The last column is the plain-read search on 8 threads; how far more
+threads go depends on the cores and on the memory bandwidth, which the largest index above runs short of. An index
+smaller than about 2 MiB isn't split, and a filtered search, which reads few vectors, runs on one thread.
+
+So exact search suits stores of up to about 100,000 vectors where 0.05 to 0.2 seconds per search is fine, and larger
+ones whose searches are filtered. Past that, it is too slow: quantized scans and an approximate index are on the
+[roadmap](ROADMAP.md#engine).
 [`EmbeddingSearch`](../delva-examples/README.md) in delva-examples is a whole program.
 
 ## Templates

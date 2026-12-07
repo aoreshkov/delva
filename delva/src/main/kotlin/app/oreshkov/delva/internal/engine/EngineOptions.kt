@@ -70,6 +70,8 @@ internal fun interface Clock {
  *   [StoreOptions.compression] is on.
  * - [compareCacheBytes]: per comparison, the decoded PART indexes a split object's key-order merge keeps;
  *   [literalMemoryBytes]: fragments of a value given as JSON kept on the heap before they go to `tmp/`.
+ * - [vectorSearchThreads]: [StoreOptions.vectorSearchThreads]; [minVectorRangeBytes]: the fewest bytes of the largest
+ *   vector segment one range of a split vector search covers, which tests make tiny.
  */
 internal class EngineOptions(
     val creation: CreationOptions = CreationOptions(),
@@ -104,6 +106,8 @@ internal class EngineOptions(
     val compression: CompressionOptions = CompressionOptions(enabled = store.compression),
     compareCacheBytes: Long? = null,
     literalMemoryBytes: Long? = null,
+    val vectorSearchThreads: Int = store.vectorSearchThreads,
+    val minVectorRangeBytes: Long = DEFAULT_MIN_VECTOR_RANGE_BYTES,
 ) {
     val ingestBudgetBytes: Long = ingestBudgetBytes ?: share(8, MIN_BUDGET_BYTES, DEFAULT_INGEST_BUDGET_BYTES)
     val smallInsertThreshold: Long = smallInsertThreshold ?: minOf(DEFAULT_SMALL_INSERT_THRESHOLD, this.ingestBudgetBytes / 4)
@@ -158,6 +162,7 @@ internal class EngineOptions(
         require(segmentBlockBytes >= 256 && this.vectorSegmentBlockBytes >= 256 && this.blockCacheBytes >= 0 && this.fragmentCacheBytes >= 0)
         require(descendingBufferHits >= 1)
         require(maxRangeDocuments >= 1)
+        require(vectorSearchThreads in 1..StoreOptions.MAX_VECTOR_SEARCH_THREADS && minVectorRangeBytes >= 1)
         require(this.compareCacheBytes >= 0 && this.literalMemoryBytes >= 0)
         // A record of this many docIds stays well below the control record limit.
         require(maxDeleteRecordDocIds in 1..MAX_DELETE_RECORD_DOC_IDS)
@@ -179,6 +184,9 @@ internal class EngineOptions(
          * of every vector reads ahead across blocks and so loses little to them.
          */
         const val DEFAULT_VECTOR_SEGMENT_BLOCK_BYTES: Int = 8 * 1024
+
+        /** Below this many bytes of vectors a range of a split vector search costs more to start than it saves. */
+        const val DEFAULT_MIN_VECTOR_RANGE_BYTES: Long = 1L shl 20
         const val DEFAULT_BLOCK_CACHE_BYTES: Long = 64L * 1024 * 1024
         const val DEFAULT_FRAGMENT_CACHE_BYTES: Long = 32L * 1024 * 1024
         const val DEFAULT_COMPARE_CACHE_BYTES: Long = 16L * 1024 * 1024

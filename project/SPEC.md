@@ -921,6 +921,8 @@ Each hit is a document's root, as in `WHOLE_DOCUMENT` mode, with its **distance*
 - A distance is a 32-bit float, computed from the 32-bit values of both vectors. It is never NaN, and is infinite
   when it is too large for a float, as a dot product of huge vectors can be; `-0` is `0`. Its last bits MAY differ
   between versions of Delva, and so MAY the order of documents whose distances differ only there.
+- A search MAY compare vectors on several threads, each taking a range of documents. The hits, their distances to the
+  bit and their order are those of the same search on one thread.
 - `explain` tells how many vectors the index holds, the most a search compares, the filter's terms, and whether the
   search would read documents to test the filter.
 

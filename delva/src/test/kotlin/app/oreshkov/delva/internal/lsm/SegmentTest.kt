@@ -134,7 +134,7 @@ class SegmentTest {
             val random = Random(entries.size.toLong() * 31 + blockBytes)
             for (cache in listOf(ByteCache(0), ByteCache(1L shl 20))) {
                 open(path, cache).use { reader ->
-                    val cursor = reader.cursor(admit = random.nextBoolean(), readAheadBytes = listOf(512, 4096, 64 * 1024)[random.nextInt(3)])
+                    val cursor = reader.cursor(admit = random.nextBoolean(), readAheadBytes = listOf(512, 4096, 64 * 1024)[random.nextInt(3)], reuseRun = random.nextBoolean())
                     var current: ByteArray? = null
                     repeat(200) {
                         val expected: Map.Entry<ByteArray, ByteArray>?
@@ -211,10 +211,12 @@ class SegmentTest {
             assertTrue(c.seekCeiling(later))
             assertContentEquals(later, key(c))
             assertContentEquals(entries[later], value(c))
-            val scan = reader.cursor(admit = false, readAheadBytes = 4096)
-            assertFailsWith<CorruptionException> {
-                var ok = scan.first()
-                while (ok) ok = scan.next()
+            for (reuseRun in listOf(false, true)) {
+                val scan = reader.cursor(admit = false, readAheadBytes = 4096, reuseRun = reuseRun)
+                assertFailsWith<CorruptionException> {
+                    var ok = scan.first()
+                    while (ok) ok = scan.next()
+                }
             }
         }
     }

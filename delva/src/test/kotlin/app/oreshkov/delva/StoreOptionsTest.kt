@@ -30,6 +30,8 @@ class StoreOptionsTest {
         assertEquals(Durability.SyncEachBatch, options.durability)
         assertTrue(options.compression)
         assertTrue(!options.mmapReads)
+        assertEquals(1, options.vectorSearchThreads)
+        assertEquals(1, EngineOptions().vectorSearchThreads)
     }
 
     @Test
@@ -71,6 +73,8 @@ class StoreOptionsTest {
         assertFailsWith<IllegalArgumentException> { StoreOptions(maxStringBytes = -1) }
         assertFailsWith<IllegalArgumentException> { StoreOptions(ioParallelism = 0) }
         assertFailsWith<IllegalArgumentException> { StoreOptions(ioParallelism = StoreOptions.MAX_IO_PARALLELISM + 1) }
+        assertFailsWith<IllegalArgumentException> { StoreOptions().withVectorSearchThreads(0) }
+        assertFailsWith<IllegalArgumentException> { StoreOptions().withVectorSearchThreads(StoreOptions.MAX_VECTOR_SEARCH_THREADS + 1) }
     }
 
     @Test
@@ -86,6 +90,7 @@ class StoreOptionsTest {
         StoreOptions(maxDepth = StoreOptions.MAX_DEPTH_LIMIT)
         StoreOptions(maxStringBytes = 0)
         StoreOptions(ioParallelism = StoreOptions.MAX_IO_PARALLELISM)
+        assertEquals(StoreOptions.MAX_VECTOR_SEARCH_THREADS, EngineOptions(store = StoreOptions().withVectorSearchThreads(StoreOptions.MAX_VECTOR_SEARCH_THREADS)).vectorSearchThreads)
     }
 
     @Test
@@ -98,7 +103,8 @@ class StoreOptionsTest {
     fun `toString leaves out the options that are at their default`() {
         val text = StoreOptions(maxDepth = 8).toString()
         assertTrue(text.contains("maxDepth=8"), text)
-        assertTrue(!text.contains("maxDocumentBytes") && !text.contains("encoderBudgetBytes"), text)
+        assertTrue(!text.contains("maxDocumentBytes") && !text.contains("encoderBudgetBytes") && !text.contains("vectorSearchThreads"), text)
+        assertTrue(StoreOptions().withVectorSearchThreads(4).toString().contains("vectorSearchThreads=4"))
         assertTrue(!CreationOptions().toString().contains("normalization"))
         assertTrue(CreationOptions(normalization = Normalization.NFC).toString().contains("normalization=NFC"))
     }
@@ -143,6 +149,11 @@ class StoreOptionsTest {
         assertEquals(base, base.copy())
         assertNotEquals(base, copy)
         assertFailsWith<IllegalArgumentException> { base.copy(maxDepth = 0) }
+        val threaded = base.withVectorSearchThreads(4)
+        assertEquals(4, threaded.copy(compression = false).vectorSearchThreads, "copy keeps the threads")
+        assertNotEquals(base, threaded)
+        assertNotEquals(base.hashCode(), threaded.hashCode())
+        assertEquals(base, threaded.withVectorSearchThreads(1))
 
         val creation = CreationOptions(fragmentBytes = 4096, indexedKeys = setOf("a"))
         assertEquals(CreationOptions(fragmentBytes = 4096, indexedKeys = setOf("a"), hashTerms = false), creation.copy(hashTerms = false))

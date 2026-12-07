@@ -8,7 +8,6 @@ import app.oreshkov.delva.internal.lsm.KeyIndexView
 import app.oreshkov.delva.internal.lsm.Version
 import app.oreshkov.delva.internal.query.HitAddress
 import app.oreshkov.delva.internal.query.TopK
-import app.oreshkov.delva.internal.query.VectorSearch
 import app.oreshkov.delva.internal.store.FragmentStore
 import app.oreshkov.delva.internal.types.TypeDictionary
 import app.oreshkov.delva.internal.types.TypeIndexView
@@ -27,17 +26,12 @@ internal class EngineVectorSearchResult(
     internal val types: TypeIndexView,
     internal val keys: KeyIndexView?,
     internal val names: TypeDictionary,
-    search: VectorSearch,
+    /** Vectors the search compared with the query, for tests. */
+    internal val compared: Long,
+    /** Documents whose filter the search tested, for tests. */
+    internal val filterTests: Long,
     top: TopK,
 ) : VectorSearchResult {
-    // The search's counters, not the search: it holds the scan's cursors and buffers, which the result doesn't need.
-
-    /** Vectors the search compared with the query, for tests. */
-    internal val compared: Long = search.compared
-
-    /** Documents whose filter the search tested, for tests. */
-    internal val filterTests: Long = search.filterTests
-
     override val snapshotLsn: Long = snapshot.lsn
 
     override val hits: List<VectorHit> = List(top.size) { EngineVectorHit(engine, this, top.docIds[it], top.distances[it]) }
