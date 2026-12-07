@@ -84,7 +84,7 @@ public object StandardOptions {
         Converters.positiveInt,
         help = "Columns to fit output to",
         valueName = "n",
-        defaultDisplay = "\$COLUMNS or 80",
+        defaultDisplay = "\$COLUMNS, the terminal's, or 80",
     )
 
     /** The shell argument of [completion]. */
@@ -130,7 +130,7 @@ public object StandardOptions {
         EnvironmentVariable("CLICOLOR_FORCE", "1: the same as FORCE_COLOR"),
     )
 
-    /** The variable the terminal's width comes from, which help lists with [width]. */
+    /** The variable that sets the width before the terminal is asked, which help lists with [width]. */
     private val widthVariables: List<EnvironmentVariable> = listOf(EnvironmentVariable("COLUMNS", "The default for --width"))
 
     /** The variables the kit itself reads for [option], one of these; none for any other option. */

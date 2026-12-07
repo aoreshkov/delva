@@ -178,12 +178,8 @@ public class TableRenderer(
 
     public companion object {
         /**
-         * Assumed when nothing better is known.
-         *
-         * Exact terminal width detection is the one capability deliberately not implemented: an
-         * FFM `ioctl(TIOCGWINSZ)` / `GetConsoleScreenBufferInfo` call adds it in about thirty lines
-         * if it ever annoys anyone. Until then `COLUMNS` and `--width` are the overrides, and the
-         * failure mode is a truncated cell rather than a broken table.
+         * Assumed when nothing better is known: down a pipe, or when neither `COLUMNS` nor the terminal tells the
+         * width. A table too wide for it truncates cells rather than breaking.
          */
         public const val DEFAULT_WIDTH: Int = 80
     }

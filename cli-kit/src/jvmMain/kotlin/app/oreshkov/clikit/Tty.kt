@@ -41,14 +41,20 @@ public object Tty {
         if (canEncode(BOX_DRAWING_PROBE)) BorderStyle.Unicode else BorderStyle.Ascii
 
     /**
-     * Terminal width.
+     * Terminal width: `COLUMNS` when it is set, otherwise the terminal's own, otherwise 80.
      *
-     * `COLUMNS` when the shell exports it, otherwise 80. Exact detection is the one capability
-     * deliberately not implemented (see [TableRenderer.DEFAULT_WIDTH]); `--width` is the override
-     * and a truncated cell is the failure mode.
+     * The terminal is asked only when [interactive], so a program whose output is piped or redirected makes no native
+     * call for it and lays out the same whatever window it was started from. Asked once, on first read, so a program
+     * given `--width` never asks.
      */
-    public val width: Int =
-        System.getenv("COLUMNS")?.toIntOrNull()?.takeIf { it > MIN_SENSIBLE_WIDTH }
+    public val width: Int by lazy {
+        terminalWidth(System.getenv("COLUMNS"), interactive, TerminalSize::columns)
+    }
+
+    /** [width]'s order, apart from the platform: [detect] is called only when [interactive] and [columns] says nothing. */
+    internal fun terminalWidth(columns: String?, interactive: Boolean, detect: () -> Int?): Int =
+        columns?.toIntOrNull()?.takeIf { it > MIN_SENSIBLE_WIDTH }
+            ?: (if (interactive) detect() else null)?.takeIf { it > MIN_SENSIBLE_WIDTH }
             ?: TableRenderer.DEFAULT_WIDTH
 
     /**
