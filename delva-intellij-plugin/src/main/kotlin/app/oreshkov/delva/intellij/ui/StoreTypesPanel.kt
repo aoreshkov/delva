@@ -126,6 +126,7 @@ internal class StoreTypesPanel(private val project: Project) : BorderLayoutPanel
     /** Lists the store's types again, choosing the one named [keep] when the store still has it, else the first. */
     private fun reload(keep: String?) {
         val dir = shown
+        cancel()
         clearObjects()
         fill(emptyList(), null)
         if (dir == null) {

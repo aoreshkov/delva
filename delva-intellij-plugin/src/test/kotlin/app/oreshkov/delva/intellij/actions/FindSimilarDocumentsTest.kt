@@ -43,6 +43,7 @@ class FindSimilarDocumentsTest : BasePlatformTestCase() {
         assertEquals("two selected", Shown(visible = true, enabled = false), shown(panel, vectors, selected = 2))
 
         panel.select(plain)
+        PlatformTestUtil.waitWithEventsDispatching("no summary in time", { panel.selectedStoreSummary != null }, 30)
         assertEquals("a store without a vector field", Shown(visible = false, enabled = false), shown(panel, plain, selected = 1))
     }
 

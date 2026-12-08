@@ -9,8 +9,10 @@ import com.intellij.openapi.util.io.FileUtil
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.util.ui.UIUtil
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Path
+import javax.swing.JEditorPane
 
 class StoreDetailsPanelTest : BasePlatformTestCase() {
     // The light project outlives the test and keeps the store open, so the directory goes when the JVM does.
@@ -62,6 +64,18 @@ class StoreDetailsPanelTest : BasePlatformTestCase() {
         openNode(project, dir, StoredNode(document))
         PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
         assertSame(file, editors.openFiles.single())
+    }
+
+    fun `test shows a directory as it's named, though the name reads as HTML`() {
+        // `<` can't be in a name on Windows, but an entity can.
+        val odd = dir.resolveSibling("a&lt;b")
+        runBlocking { JsonStore.create(odd).close() }
+        val panel = StoreDetailsPanel(project)
+
+        panel.show(odd)
+        waitUntil("the summary") { panel.summary != null }
+        val shown = UIUtil.uiTraverser(panel).filter(JEditorPane::class.java).map { it.document.getText(0, it.document.length) }
+        assertTrue(shown.joinToString("\n"), shown.any { odd.toString() in it })
     }
 
     fun `test describes a vector field`() {

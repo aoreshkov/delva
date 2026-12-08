@@ -177,15 +177,18 @@ internal class StoreDetailsPanel(private val project: Project) : BorderLayoutPan
                 banner.addAction(DelvaBundle.message("explorer.indexed.exclude")) { exclude(dir, banner) }
                 row { cell(banner).align(AlignX.FILL) }
             }
-            row(DelvaBundle.message("explorer.details.path")) { text(dir.toString()) }
+            // Values as plain text, since the label reads HTML and a directory, a writer's name, a key or a vector
+            // field's path can have `<` and `&` in it.
+            row(DelvaBundle.message("explorer.details.path")) { text(StringUtil.escapeXmlEntities(dir.toString())) }
             row(DelvaBundle.message("explorer.details.documents")) { text(numbers.format(summary.documents)) }
             row(DelvaBundle.message("explorer.details.deleted")) { text(numbers.format(summary.deletedDocuments)) }
             row(DelvaBundle.message("explorer.details.writer")) {
-                text(summary.writer ?: DelvaBundle.message("explorer.details.writer.none"))
+                text(StringUtil.escapeXmlEntities(summary.writer ?: DelvaBundle.message("explorer.details.writer.none")))
             }
-            summary.documentKey?.let { key -> row(DelvaBundle.message("explorer.details.documentKey")) { text(key) } }
+            summary.documentKey?.let { key ->
+                row(DelvaBundle.message("explorer.details.documentKey")) { text(StringUtil.escapeXmlEntities(key)) }
+            }
             summary.vectorField?.let { field ->
-                // As plain text, since the label reads HTML and a path can have `<` and `&` in it.
                 row(DelvaBundle.message("explorer.details.vectorField")) { text(StringUtil.escapeXmlEntities(describeVectorField(field))) }
             }
             row { label(documentsTitle(summary)).bold() }

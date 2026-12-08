@@ -19,6 +19,11 @@ Each version's section becomes the plugin's change notes on JetBrains Marketplac
   A store inside the project is still shared there, and one outside it that `delva.xml` already names stays listed.
 - Messages spell out "could not", "cannot" and "is not", as the IDE's own do.
 
+### Fixed
+
+- A store's directory, writer or document key with `<` or `&` in it shows as it's named in the store's details, which
+  read it as HTML before.
+
 ## [0.5.0] - 2026-12-06
 
 ### Changed

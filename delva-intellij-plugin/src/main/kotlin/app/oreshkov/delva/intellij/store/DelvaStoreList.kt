@@ -21,8 +21,7 @@ import java.nio.file.Path
  */
 @Service(Service.Level.PROJECT)
 @State(name = "DelvaStores", storages = [Storage("delva.xml")])
-internal class DelvaStoreList(private val project: Project) :
-    SimplePersistentStateComponent<DelvaStoreList.Paths>(Paths()) {
+internal class DelvaStoreList(project: Project) : SavedStoreList(project) {
 
     class Paths : BaseState() {
         /** System-independent absolute paths, in the order they were added. */
@@ -59,11 +58,6 @@ internal class DelvaStoreList(private val project: Project) :
         return removed
     }
 
-    override fun loadState(state: Paths) {
-        super.loadState(state)
-        changed()
-    }
-
     private val local: DelvaLocalStoreList get() = project.service()
 
     private fun isInProject(dir: Path): Boolean {
@@ -71,15 +65,11 @@ internal class DelvaStoreList(private val project: Project) :
         return dir.toAbsolutePath().normalize().startsWith(Path.of(base).toAbsolutePath().normalize())
     }
 
-    private fun changed() {
-        project.messageBus.syncPublisher(TOPIC).storesChanged()
-    }
-
     private fun keyOf(dir: Path): String = FileUtil.toSystemIndependentName(dir.toAbsolutePath().normalize().toString())
 
     private fun pathOf(key: String): Path = Path.of(FileUtil.toSystemDependentName(key))
 
-    /** Told whenever stores are added, removed or loaded, on the thread that did it, which needn't be the EDT. */
+    /** Told whenever stores are added or removed, or loaded again after the list was created, on the thread that did it, which needn't be the EDT. */
     fun interface Listener {
         fun storesChanged()
     }
@@ -95,11 +85,29 @@ internal class DelvaStoreList(private val project: Project) :
 /** The directories outside the project that [DelvaStoreList] lists, kept in the workspace file. */
 @Service(Service.Level.PROJECT)
 @State(name = "DelvaLocalStores", storages = [Storage(StoragePathMacros.WORKSPACE_FILE)])
-internal class DelvaLocalStoreList(private val project: Project) :
+internal class DelvaLocalStoreList(project: Project) : SavedStoreList(project)
+
+/** Directories saved by the platform, which tells [DelvaStoreList.TOPIC] when they change or are loaded again. */
+internal abstract class SavedStoreList(protected val project: Project) :
     SimplePersistentStateComponent<DelvaStoreList.Paths>(DelvaStoreList.Paths()) {
+
+    /**
+     * Whether the platform has finished creating the service. It loads the saved state first while doing so, when a
+     * listener that read the list would ask for the service again before it exists; whatever asks for it afterwards
+     * sees that state anyway.
+     */
+    private var initialized = false
+
+    override fun initializeComponent() {
+        initialized = true
+    }
 
     override fun loadState(state: DelvaStoreList.Paths) {
         super.loadState(state)
+        if (initialized) changed()
+    }
+
+    protected fun changed() {
         project.messageBus.syncPublisher(DelvaStoreList.TOPIC).storesChanged()
     }
 }

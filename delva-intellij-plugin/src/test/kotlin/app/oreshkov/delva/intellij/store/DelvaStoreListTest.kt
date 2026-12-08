@@ -35,6 +35,20 @@ class DelvaStoreListTest : BasePlatformTestCase() {
         assertEquals(2, changes)
     }
 
+    fun `test tells listeners of a list loaded again, but not of the one loaded while it's created`() {
+        var changes = 0
+        project.messageBus.connect(testRootDisposable).subscribe(DelvaStoreList.TOPIC, DelvaStoreList.Listener { changes++ })
+        val saved = DelvaStoreList.Paths().apply { dirs.add(key(root.resolve("orders"))) }
+        // As the platform creates it: a listener that read the list then would ask for it before it exists.
+        val created = DelvaLocalStoreList(project)
+        created.loadState(saved)
+        assertEquals(0, changes)
+
+        created.initializeComponent()
+        created.loadState(saved)
+        assertEquals(1, changes)
+    }
+
     fun `test keeps a directory inside the project in the shared list, and one outside it in the workspace's`() {
         val inside = list.add(Path.of(project.basePath!!).resolve("data").resolve("orders"))
         val outside = list.add(root.resolve("orders"))
