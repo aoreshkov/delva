@@ -36,7 +36,8 @@ import javax.swing.JList
  * editor on a double click or Enter. Touched on the EDT only; reads run on the project's coroutine scope.
  */
 internal class StoreTypesPanel(private val project: Project) : BorderLayoutPanel(), UiDataProvider {
-    private val stores = DelvaStoresService.getInstance(project)
+    // Fetched where it's used, as the platform asks of services, rather than kept.
+    private val stores: DelvaStoresService get() = DelvaStoresService.getInstance(project)
     private val types = CollectionComboBoxModel<TypeSummary>()
     private val typeBox = ComboBox(types).apply { renderer = TypeRenderer() }
     private val objects = CollectionListModel<StoreHit>()
@@ -59,6 +60,7 @@ internal class StoreTypesPanel(private val project: Project) : BorderLayoutPanel
 
     init {
         configureNodeList(list, HitRenderer())
+        list.accessibleContext.accessibleName = DelvaBundle.message("types.objects.list")
         typeBox.addItemListener { if (it.stateChange == ItemEvent.SELECTED && !filling) listObjects() }
         val form = panel {
             row(DelvaBundle.message("types.type")) { cell(typeBox).align(AlignX.FILL) }
@@ -124,6 +126,7 @@ internal class StoreTypesPanel(private val project: Project) : BorderLayoutPanel
     /** Lists the store's types again, choosing the one named [keep] when the store still has it, else the first. */
     private fun reload(keep: String?) {
         val dir = shown
+        cancel()
         clearObjects()
         fill(emptyList(), null)
         if (dir == null) {
@@ -199,6 +202,7 @@ internal class StoreTypesPanel(private val project: Project) : BorderLayoutPanel
         if (content != null) status.addToCenter(content)
         status.revalidate()
         status.repaint()
+        announce(this, text)
     }
 
     private companion object {

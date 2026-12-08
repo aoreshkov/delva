@@ -68,6 +68,15 @@ class StoreTypesPanelTest : BasePlatformTestCase() {
         assertEquals("No types are assigned in this store.", panel.statusText)
     }
 
+    fun `test stops reading when it shows no store`() {
+        runBlocking { JsonStore.create(dir).close() }
+        val panel = StoreTypesPanel(project)
+
+        panel.show(dir)
+        panel.show(null)
+        assertFalse(panel.isReading)
+    }
+
     private fun awaitRead(panel: StoreTypesPanel) =
         PlatformTestUtil.waitWithEventsDispatching("the read didn't end in time", { !panel.isReading }, 30)
 }

@@ -44,7 +44,8 @@ import javax.swing.JList
  * double click or Enter. Touched on the EDT only; reads run on the project's coroutine scope.
  */
 internal class StoreDetailsPanel(private val project: Project) : BorderLayoutPanel(), UiDataProvider {
-    private val stores = DelvaStoresService.getInstance(project)
+    // Fetched where it's used, as the platform asks of services, rather than kept.
+    private val stores: DelvaStoresService get() = DelvaStoresService.getInstance(project)
     private val documents = CollectionListModel<DocumentEntry>()
     private val list = JBList(documents)
     private val documentsPane = ScrollPaneFactory.createScrollPane(list, true)
@@ -58,6 +59,7 @@ internal class StoreDetailsPanel(private val project: Project) : BorderLayoutPan
     init {
         configureNodeList(list, DocumentRenderer())
         list.emptyText.text = DelvaBundle.message("explorer.documents.empty")
+        list.accessibleContext.accessibleName = DelvaBundle.message("explorer.tab.documents")
     }
 
     /** The summary of the store shown, once it's read, else null; read from any thread, as actions' updates do. */
@@ -92,6 +94,8 @@ internal class StoreDetailsPanel(private val project: Project) : BorderLayoutPan
                         summary = content.summary
                         documents.replaceAll(content.page.documents)
                         next = content.page.next
+                        // The list's title, above it, is for the eye only.
+                        list.accessibleContext.accessibleName = documentsTitle(content.summary)
                         display(header(dir, content), documentsPane)
                     }
                     is Failed -> display(failure(content.reason), null)
@@ -173,23 +177,27 @@ internal class StoreDetailsPanel(private val project: Project) : BorderLayoutPan
                 banner.addAction(DelvaBundle.message("explorer.indexed.exclude")) { exclude(dir, banner) }
                 row { cell(banner).align(AlignX.FILL) }
             }
-            row(DelvaBundle.message("explorer.details.path")) { text(dir.toString()) }
+            // Values as plain text, since the label reads HTML and a directory, a writer's name, a key or a vector
+            // field's path can have `<` and `&` in it.
+            row(DelvaBundle.message("explorer.details.path")) { text(StringUtil.escapeXmlEntities(dir.toString())) }
             row(DelvaBundle.message("explorer.details.documents")) { text(numbers.format(summary.documents)) }
             row(DelvaBundle.message("explorer.details.deleted")) { text(numbers.format(summary.deletedDocuments)) }
             row(DelvaBundle.message("explorer.details.writer")) {
-                text(summary.writer ?: DelvaBundle.message("explorer.details.writer.none"))
+                text(StringUtil.escapeXmlEntities(summary.writer ?: DelvaBundle.message("explorer.details.writer.none")))
             }
-            summary.documentKey?.let { key -> row(DelvaBundle.message("explorer.details.documentKey")) { text(key) } }
+            summary.documentKey?.let { key ->
+                row(DelvaBundle.message("explorer.details.documentKey")) { text(StringUtil.escapeXmlEntities(key)) }
+            }
             summary.vectorField?.let { field ->
-                // As plain text, since the label reads HTML and a path can have `<` and `&` in it.
                 row(DelvaBundle.message("explorer.details.vectorField")) { text(StringUtil.escapeXmlEntities(describeVectorField(field))) }
             }
-            row {
-                val order = if (summary.documentKey != null) "explorer.documents.byKey" else "explorer.documents.byId"
-                label(DelvaBundle.message(order)).bold()
-            }
+            row { label(documentsTitle(summary)).bold() }
         }.apply { border = JBUI.Borders.empty(0, 8) }
     }
+
+    /** What the list of documents is titled: the documents, and the order they're in. */
+    private fun documentsTitle(summary: StoreSummary): String =
+        DelvaBundle.message(if (summary.documentKey != null) "explorer.documents.byKey" else "explorer.documents.byId")
 
     private sealed interface Content
     private class Loaded(val summary: StoreSummary, val page: DocumentPage, val indexed: Boolean) : Content

@@ -1,18 +1,21 @@
 package app.oreshkov.delva.intellij.store
 
+import com.intellij.openapi.components.service
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import java.nio.file.Path
 
 class DelvaStoreListTest : BasePlatformTestCase() {
-    // The paths needn't exist: the list only names directories.
+    // The paths needn't exist: the list only names directories. This one is outside the project.
     private val root = FileUtil.createTempDirectory("delva-list", null, true).toPath()
     private lateinit var list: DelvaStoreList
+    private lateinit var local: DelvaLocalStoreList
 
     override fun setUp() {
         super.setUp()
+        clearStoreLists(project)
         list = DelvaStoreList.getInstance(project)
-        list.loadState(DelvaStoreList.Paths())
+        local = project.service()
     }
 
     fun `test lists a directory once, in its normal form, and tells listeners`() {
@@ -32,16 +35,57 @@ class DelvaStoreListTest : BasePlatformTestCase() {
         assertEquals(2, changes)
     }
 
+    fun `test tells listeners of a list loaded again, but not of the one loaded while it's created`() {
+        var changes = 0
+        project.messageBus.connect(testRootDisposable).subscribe(DelvaStoreList.TOPIC, DelvaStoreList.Listener { changes++ })
+        val saved = DelvaStoreList.Paths().apply { dirs.add(key(root.resolve("orders"))) }
+        // As the platform creates it: a listener that read the list then would ask for it before it exists.
+        val created = DelvaLocalStoreList(project)
+        created.loadState(saved)
+        assertEquals(0, changes)
+
+        created.initializeComponent()
+        created.loadState(saved)
+        assertEquals(1, changes)
+    }
+
+    fun `test keeps a directory inside the project in the shared list, and one outside it in the workspace's`() {
+        val inside = list.add(Path.of(project.basePath!!).resolve("data").resolve("orders"))
+        val outside = list.add(root.resolve("orders"))
+
+        assertEquals(listOf(key(inside)), list.state.dirs)
+        assertEquals(listOf(key(outside)), local.state.dirs)
+        assertEquals(listOf(inside, outside), list.stores)
+
+        assertTrue(list.remove(outside))
+        assertEquals(emptyList<String>(), local.state.dirs)
+        assertEquals(listOf(inside), list.stores)
+    }
+
+    fun `test still lists, and removes, a directory outside the project that the shared list names`() {
+        val outside = root.resolve("shared")
+        list.loadState(DelvaStoreList.Paths().apply { dirs.add(key(outside)) })
+        assertEquals(listOf(outside), list.stores)
+
+        assertEquals("adding it again changes nothing", outside, list.add(outside))
+        assertEquals(emptyList<String>(), local.state.dirs)
+
+        assertTrue(list.remove(outside))
+        assertEquals(emptyList<Path>(), list.stores)
+    }
+
     fun `test saves the list in order, as system-independent paths`() {
-        val before = list.state.modificationCount
+        val before = local.state.modificationCount
         val a = list.add(root.resolve("a"))
         val b = list.add(root.resolve("b"))
-        assertTrue("a change is saved", list.state.modificationCount > before)
-        assertTrue(list.state.dirs.none { '\\' in it })
+        assertTrue("a change is saved", local.state.modificationCount > before)
+        assertTrue(local.state.dirs.none { '\\' in it })
 
-        val saved = DelvaStoreList.Paths().apply { copyFrom(list.state) }
-        list.loadState(DelvaStoreList.Paths())
-        list.loadState(saved)
+        val saved = DelvaStoreList.Paths().apply { copyFrom(local.state) }
+        clearStoreLists(project)
+        local.loadState(saved)
         assertEquals(listOf(a, b), list.stores)
     }
+
+    private fun key(dir: Path): String = FileUtil.toSystemIndependentName(dir.toString())
 }

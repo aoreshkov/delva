@@ -7,6 +7,23 @@ Each version's section becomes the plugin's change notes on JetBrains Marketplac
 
 ## [Unreleased]
 
+### Added
+
+- Screen readers hear the line under the **Search** and **Types** forms change, such as "No hits." or why a search
+  failed, and each list of stores, documents, hits or objects has a name they read out.
+- The **Search** and **Types** forms' fields, boxes and **Explain** have mnemonics.
+
+### Changed
+
+- A store outside the project is listed in the workspace file, which isn't shared, rather than in `.idea/delva.xml`.
+  A store inside the project is still shared there, and one outside it that `delva.xml` already names stays listed.
+- Messages spell out "could not", "cannot" and "is not", as the IDE's own do.
+
+### Fixed
+
+- A store's directory, writer or document key with `<` or `&` in it shows as it's named in the store's details, which
+  read it as HTML before.
+
 ## [0.5.0] - 2026-12-06
 
 ### Changed

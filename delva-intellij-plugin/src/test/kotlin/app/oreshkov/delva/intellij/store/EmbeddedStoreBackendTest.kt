@@ -125,7 +125,7 @@ class EmbeddedStoreBackendTest {
         val notJson = assertThrows(StoreAccessException::class.java) {
             runBlocking { backend.search(dir, StoreQuery.ByKeyValue("sku", "B2", valueIsText = false, wholeDocuments = true), null, 10) }
         }
-        assertEquals("The value B2 isn't JSON. Tick Text to search for it as a string.", notJson.message)
+        assertEquals("The value B2 is not JSON. Tick Text to search for it as a string.", notJson.message)
 
         val scan = assertThrows(StoreAccessException::class.java) {
             runBlocking { backend.search(dir, path("$..sku", scan = false), null, 10) }
@@ -391,7 +391,7 @@ class EmbeddedStoreBackendTest {
             runBlocking { backend.search(dir, StoreQuery.ByKeyValue("note", "x", valueIsText = true, wholeDocuments = false), null, 10) }
         }
         assertEquals(
-            "The store can't answer this search: the key \"note\" isn't indexed by this store. What a store indexes is fixed when it's created.",
+            "The store cannot answer this search: the key \"note\" isn't indexed by this store. What a store indexes is fixed when it is created.",
             notIndexed.message,
         )
 
@@ -458,7 +458,7 @@ class EmbeddedStoreBackendTest {
     fun `explains a vector search the store can't run`() {
         val plain = temp.newFolder("plain").toPath()
         val plainId = runBlocking { JsonStore.create(plain).use { writer -> writer.insert("""{"v": [1, 0]}""").raw } }
-        val noField = "The store has no vector field: it was created without one, so it can't be searched by vector."
+        val noField = "The store has no vector field: it was created without one, so it cannot be searched by vector."
         val search = assertThrows(StoreAccessException::class.java) {
             runBlocking { backend.search(plain, StoreQuery.ByVector(listOf(1f, 0f), 10, null, null, false), null, 10) }
         }

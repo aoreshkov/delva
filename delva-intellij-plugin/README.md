@@ -16,16 +16,17 @@ documents are listed below it, a double click opens one, and the **Search** tab 
 development, install the plugin on the host, the machine that holds the project.
 
 Stores are read-only in the IDE: they are opened as Delva *secondaries*, which take no lock and never write.
-The plugin reads the store formats its bundled Delva reads: 0.4.x bundles Delva 0.4.0, which reads stores of Delva 0.1
-to 0.4.
+The plugin reads the store formats its bundled Delva reads: 0.5.x bundles Delva 0.5.0, which reads stores of Delva 0.1
+to 0.5.
 <!-- Plugin description end -->
 
 ## What it does
 
 - The **Delva** tool window lists the project's stores and shows what the selected one holds: its documents, deleted
   documents, the process that has it open as its writer, and the vector field of a store created with one. **Refresh**
-  reads it again. The list is saved in
-  `.idea/delva.xml`, with directories inside the project relative to it, so it can be shared like run configurations.
+  reads it again. A store inside the project is saved in `.idea/delva.xml`, relative to the project, so the list can
+  be shared like run configurations; a store outside it, whose path is yours alone, in the workspace file, which isn't
+  shared. A shared `delva.xml` that already names a store outside the project keeps it until it's removed.
 - Below that come the store's **documents**, a hundred at a time: in key order in a store created with a document key,
   in id order otherwise, each with its rough size. A double click or Enter opens a document in a read-only JSON
   editor, up to the IDE's size limit for code insight (`idea.max.intellisense.filesize`, 2.5 MB by default); `delva
@@ -56,8 +57,8 @@ to 0.4.
 | | |
 |---|---|
 | IDEs | IntelliJ-based IDEs 2026.2 and newer. Delva's classes need Java 22, and 2026.2 is the first IDE line on Java 25. |
-| Stores | Those in the formats the Delva release the plugin bundles reads. Until Delva 1.0 a minor can change the store format, so the plugin's minor names the Delva it bundles: 0.4.x bundles Delva 0.4.0, which reads stores of Delva 0.1 to 0.4. **Add Store…** warns about a store in another format. |
-| Remote development | Install it on the host, the machine that holds the project. There it lists the stores in the project's `.idea/delva.xml`, **Add Store…** browses the host's disk, and stores are read where they are; the JetBrains Client only shows the tool window, which may first have to be opened from **More tool windows**. Installed in the JetBrains Client instead, it reads the client machine's disk, can't see the project's list and keeps its own outside the project; installed on both, the client's copy takes the tool window. |
+| Stores | Those in the formats the Delva release the plugin bundles reads. Until Delva 1.0 a minor can change the store format, so the plugin's minor names the Delva it bundles: 0.5.x bundles Delva 0.5.0, which reads stores of Delva 0.1 to 0.5. **Add Store…** warns about a store in another format. |
+| Remote development | Install it on the host, the machine that holds the project. There it lists the project's stores, **Add Store…** browses the host's disk, and stores are read where they are; the JetBrains Client only shows the tool window, which may first have to be opened from **More tool windows**. Installed in the JetBrains Client instead, it reads the client machine's disk, can't see the project's list and keeps its own outside the project; installed on both, the client's copy takes the tool window. |
 
 ## Reporting problems
 

@@ -7,13 +7,20 @@ import app.oreshkov.delva.VectorField
 import app.oreshkov.delva.VectorMetric
 import app.oreshkov.delva.intellij.actions.StoredNode
 import app.oreshkov.delva.intellij.actions.openNode
+import com.intellij.openapi.MnemonicHelper
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.util.ui.UIUtil
 import kotlinx.coroutines.runBlocking
+import java.awt.Component
 import java.nio.file.Path
+import javax.swing.AbstractButton
+import javax.swing.JComponent
+import javax.swing.JLabel
+import javax.swing.JList
 
 class StoreSearchPanelTest : BasePlatformTestCase() {
     // The light project outlives the test and keeps the store open, so the directory goes when the JVM does.
@@ -91,7 +98,7 @@ class StoreSearchPanelTest : BasePlatformTestCase() {
         panel.search()
         awaitRead(panel)
         assertEmpty(panel.listed)
-        assertEquals("The value B2 isn't JSON. Tick Text to search for it as a string.", panel.statusText)
+        assertEquals("The value B2 is not JSON. Tick Text to search for it as a string.", panel.statusText)
     }
 
     fun `test reads nothing for a query with a mistake, and says why the store refuses one`() {
@@ -175,7 +182,7 @@ class StoreSearchPanelTest : BasePlatformTestCase() {
         panel.setVectorQuery("[1]", maxDistance = "0.5")
         panel.search()
         awaitRead(panel)
-        assertEquals("The store has no vector field: it was created without one, so it can't be searched by vector.", panel.statusText)
+        assertEquals("The store has no vector field: it was created without one, so it cannot be searched by vector.", panel.statusText)
     }
 
     fun `test describes a hit's distance`() {
@@ -184,6 +191,36 @@ class StoreSearchPanelTest : BasePlatformTestCase() {
         assertEquals("0", formatDistance(0f))
         assertEquals("0", formatDistance(-0f))
         assertEquals("∞", formatDistance(Float.POSITIVE_INFINITY))
+    }
+
+    fun `test each form reaches its fields, boxes and buttons by mnemonics of their own, all but Search`() {
+        val panel = searching(dir)
+        // The IDE's frame, which the tool window is in, turns a text's & into a mnemonic, as this does.
+        MnemonicHelper.init(panel)
+        val kinds = listOf({ panel.setPathQuery("") }, { panel.setKeyValueQuery("", "") }, { panel.setVectorQuery("") })
+        for (kind in kinds) {
+            kind()
+            val shown = UIUtil.uiTraverser(panel).filter(JComponent::class.java)
+                .filter { c -> generateSequence<Component>(c) { it.parent }.takeWhile { it !== panel }.all { it.isVisible } }
+                .toList()
+            val labels = shown.filterIsInstance<JLabel>().filter { it.text.orEmpty().endsWith(":") }
+            val buttons = shown.filterIsInstance<AbstractButton>().filter { !it.text.isNullOrEmpty() }
+            assertTrue("$labels", labels.size >= 3)
+            for (label in labels) {
+                assertTrue("${label.text} has a mnemonic", label.displayedMnemonic != 0)
+                assertNotNull("${label.text} names its field", label.labelFor)
+            }
+            val (search, others) = buttons.partition { it.text == "Search" }
+            assertEquals("Enter in any field runs it, so it has none", 0, search.single().mnemonic)
+            for (button in others) assertTrue("${button.text} has a mnemonic", button.mnemonic != 0)
+            val mnemonics = labels.map { it.displayedMnemonic } + others.map { it.mnemonic }
+            assertEquals("${labels.map { it.text }} ${others.map { it.text }}", mnemonics.distinct(), mnemonics)
+        }
+    }
+
+    fun `test names its list of hits for a screen reader`() {
+        val list = UIUtil.uiTraverser(searching(dir)).filter(JList::class.java).toList().single()
+        assertEquals("Hits", list.accessibleContext.accessibleName)
     }
 
     private fun searching(dir: Path) = StoreSearchPanel(project, testRootDisposable).apply { show(dir) }

@@ -20,10 +20,10 @@ class VectorsTest {
         assertEquals("The vector has no numbers", checkVector("[ ]"))
         assertEquals("The vector's element [1] is missing", checkVector("[1, , 2]"))
         assertEquals("The vector's element [2] is missing", checkVector("[1, 2,]"))
-        assertEquals("The vector's element [0], NaN, isn't a JSON number", checkVector("[NaN]"))
-        assertEquals("The vector's element [1], 1f, isn't a JSON number", checkVector("[0, 1f]"))
-        assertEquals("The vector's element [0], .5, isn't a JSON number", checkVector("[.5]"))
-        assertEquals("The vector's element [0], [1], isn't a JSON number", checkVector("[[1]]"))
+        assertEquals("The vector's element [0], NaN, is not a JSON number", checkVector("[NaN]"))
+        assertEquals("The vector's element [1], 1f, is not a JSON number", checkVector("[0, 1f]"))
+        assertEquals("The vector's element [0], .5, is not a JSON number", checkVector("[.5]"))
+        assertEquals("The vector's element [0], [1], is not a JSON number", checkVector("[[1]]"))
         assertEquals("The vector's element [0], 1e39, is too large", checkVector("[1e39]"))
     }
 

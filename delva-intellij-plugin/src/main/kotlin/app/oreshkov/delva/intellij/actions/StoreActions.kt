@@ -12,6 +12,8 @@ import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.project.DumbAwareAction
@@ -81,12 +83,13 @@ internal fun addStore(project: Project, panel: StoreExplorerPanel?, added: (Path
  * Reads what [dir] holds in the background, then on the EDT adds it to the project's list, selects it in [panel] and
  * hands it to [added]. A directory without a store, or with one this plugin can't read, is added only when the person
  * says so in a warning, as the application may create the store or the plugin may be updated later; a damaged store is
- * added, with a notification that offers to verify it. Returns the job that does it.
+ * added, with a notification that offers to verify it. Called on the EDT; returns the job that does it.
  */
 internal fun addChosenStore(project: Project, dir: Path, panel: StoreExplorerPanel?, added: (Path) -> Unit = {}): Job {
     val stores = DelvaStoresService.getInstance(project)
-    // Launched rather than run under a modal progress: reading a store's metadata usually takes a millisecond.
-    return stores.launch {
+    // Launched rather than run under a modal progress: reading a store's metadata usually takes a millisecond. It keeps
+    // the modality it was started in, rather than changing it on the way, for the warning to show where it was asked.
+    return stores.launch(ModalityState.current().asContextElement()) {
         val (probe, failure) = try {
             stores.backend.probe(dir) to null
         } catch (e: StoreAccessException) {

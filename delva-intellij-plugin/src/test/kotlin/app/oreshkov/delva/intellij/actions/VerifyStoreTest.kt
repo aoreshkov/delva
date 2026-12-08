@@ -67,7 +67,7 @@ class VerifyStoreTest : BasePlatformTestCase() {
             """
             Verified orders: 4 files, ${StringUtil.formatFileSize(8192)}.
             6 problems; reads of the data they name fail, everything else is still served.
-            Documents that can't be read: #7, #9
+            Documents that cannot be read: #7, #9
 
             Log record at data/lane-S-000001.frag @ 4096: checksum mismatch (${StringUtil.formatFileSize(128)} damaged) [document #7]
             Fragment index at index/seg-000002.sst @ 0: locates no fragment [document #7]

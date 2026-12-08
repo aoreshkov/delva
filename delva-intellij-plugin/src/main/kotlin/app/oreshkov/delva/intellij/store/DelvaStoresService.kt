@@ -7,6 +7,8 @@ import com.intellij.openapi.project.Project
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * The project's access to Delva stores. It owns the stores the project has open and closes them with the project, or
@@ -18,8 +20,12 @@ internal class DelvaStoresService(private val scope: CoroutineScope) : Disposabl
 
     val backend: StoreBackend get() = embedded
 
-    /** Runs [block] in the project's lifetime: it's cancelled when the project closes or the plugin is unloaded. */
-    fun launch(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(block = block)
+    /**
+     * Runs [block] in the project's lifetime, with [context] added: it's cancelled when the project closes or the
+     * plugin is unloaded.
+     */
+    fun launch(context: CoroutineContext = EmptyCoroutineContext, block: suspend CoroutineScope.() -> Unit): Job =
+        scope.launch(context, block = block)
 
     override fun dispose() {
         embedded.close()
