@@ -54,9 +54,17 @@ import java.nio.file.Path
  * writer before every read.
  */
 @OptIn(ExperimentalDelvaApi::class)
-internal class EmbeddedStoreBackend : StoreBackend, AutoCloseable {
+internal class EmbeddedStoreBackend(
+    private val openStore: (Path) -> SecondaryJsonStore = JsonStore::openSecondary,
+) : StoreBackend, AutoCloseable {
     private val stores = HashMap<Path, SecondaryJsonStore>()
     private var closed = false
+
+    /**
+     * How many times each directory has been released, so an open that a release overtook doesn't keep its store: a
+     * store can take a while to open, and a person can remove it from the list meanwhile.
+     */
+    private val releases = HashMap<Path, Long>()
 
     override suspend fun probe(dir: Path): StoreProbe = withContext(Dispatchers.IO) {
         try {
@@ -208,7 +216,11 @@ internal class EmbeddedStoreBackend : StoreBackend, AutoCloseable {
     }
 
     override fun release(dir: Path) {
-        synchronized(stores) { stores.remove(dir) }?.close()
+        val store = synchronized(stores) {
+            releases[dir] = (releases[dir] ?: 0) + 1
+            stores.remove(dir)
+        }
+        store?.close()
     }
 
     override fun close() {
@@ -299,13 +311,22 @@ internal class EmbeddedStoreBackend : StoreBackend, AutoCloseable {
     private suspend fun <T> reading(dir: Path, read: suspend CoroutineScope.(SecondaryJsonStore) -> T): T =
         withContext(Dispatchers.IO) {
             try {
-                val cached = synchronized(stores) {
+                val (cached, released) = synchronized(stores) {
                     check(!closed) { "The backend is closed" }
-                    stores[dir]
+                    stores[dir] to releases[dir]
                 }
-                // A store just opened has read the newest state already; a refresh costs as much as the open's replay.
-                val store = cached?.also { it.refresh() } ?: open(dir)
-                read(store)
+                if (cached != null) {
+                    cached.refresh()
+                    read(cached)
+                } else {
+                    // A store just opened has read the newest state already; a refresh costs as much as the open's replay.
+                    val (store, kept) = open(dir, released)
+                    try {
+                        read(store)
+                    } finally {
+                        if (!kept) store.close()
+                    }
+                }
             } catch (e: StoreNotFoundException) {
                 throw StoreAccessException(DelvaBundle.message("store.notFound", dir), e)
             } catch (e: UnsupportedFormatException) {
@@ -321,14 +342,22 @@ internal class EmbeddedStoreBackend : StoreBackend, AutoCloseable {
             }
         }
 
-    private fun open(dir: Path): SecondaryJsonStore {
-        val store = JsonStore.openSecondary(dir)
-        val kept = synchronized(stores) {
-            if (closed) null else stores.putIfAbsent(dir, store) ?: store
+    /**
+     * Opens the store in [dir], which had been released [released] times before, and returns the store to read with
+     * and whether it's kept open for later reads. One released meanwhile serves this read only.
+     */
+    private fun open(dir: Path, released: Long?): Pair<SecondaryJsonStore, Boolean> {
+        val store = openStore(dir)
+        val (kept, cached) = synchronized(stores) {
+            when {
+                closed -> null to false
+                releases[dir] != released -> store to false
+                else -> (stores.putIfAbsent(dir, store) ?: store) to true
+            }
         }
         // Lost a race with another opener, or the backend closed meanwhile.
         if (kept !== store) store.close()
-        return kept ?: throw IllegalStateException("The backend is closed")
+        return (kept ?: throw IllegalStateException("The backend is closed")) to cached
     }
 
     private fun SearchHit.toStoreHit(): StoreHit {

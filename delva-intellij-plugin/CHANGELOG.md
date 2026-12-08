@@ -23,6 +23,8 @@ Each version's section becomes the plugin's change notes on JetBrains Marketplac
 
 - A store's directory, writer or document key with `<` or `&` in it shows as it's named in the store's details, which
   read it as HTML before.
+- **Remove Store** closes a store that is still being opened, which before stayed open, holding its files, until the
+  project closed.
 
 ## [0.5.0] - 2026-12-06
 

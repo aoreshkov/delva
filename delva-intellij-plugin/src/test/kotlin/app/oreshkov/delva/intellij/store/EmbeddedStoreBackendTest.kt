@@ -276,6 +276,26 @@ class EmbeddedStoreBackendTest {
     }
 
     @Test
+    fun `keeps no store released while it was opening`() = runBlocking {
+        val dir = temp.newFolder("store").toPath()
+        JsonStore.create(dir).use { writer -> writer.insert("""{"n": 1}""") }
+        var opens = 0
+        lateinit var removing: EmbeddedStoreBackend
+        // As when a person removes the store from the list while its log is replayed.
+        removing = EmbeddedStoreBackend { opening ->
+            opens++
+            JsonStore.openSecondary(opening).also { if (opens == 1) removing.release(opening) }
+        }
+        removing.use {
+            assertEquals("the read that opened it still reads it", 1, removing.info(dir).documents)
+            assertEquals(1, removing.info(dir).documents)
+            assertEquals("the second read opens it again", 2, opens)
+            assertEquals("and keeps it", 1, removing.info(dir).documents)
+            assertEquals(2, opens)
+        }
+    }
+
+    @Test
     fun `refuses reads after close`() {
         val dir = temp.newFolder("store").toPath()
         JsonStore.create(dir).close()
