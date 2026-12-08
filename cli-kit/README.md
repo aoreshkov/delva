@@ -85,9 +85,10 @@ change the API incompatibly, and the changelog says what to change when updating
 
 ## Native access
 
-The kit calls native code only on Windows, through the FFM API: at a console, to turn on escape sequences, and after
-a write to stdout failed, to tell a pipe whose reader left from a real failure. A program whose stdio is piped or
-redirected makes no native call while its writes succeed. Grant the access in the start script:
+The kit calls native code through the FFM API: at a terminal, to ask its width when neither `--width` nor `COLUMNS`
+gives one, and on Windows also to turn on escape sequences at a console and, after a write to stdout failed, to tell a
+pipe whose reader left from a real failure. A program whose stdio is piped or redirected makes no native call while its
+writes succeed. Grant the access in the start script:
 
 ```kotlin
 application {
@@ -99,8 +100,9 @@ On the module path, name the module instead: `--enable-native-access=app.oreshko
 can carry `Enable-Native-Access: ALL-UNNAMED` in its manifest.
 
 Without the grant, the JDK prints a warning on stderr the first time, and nothing else changes. If the JDK denies the
-call, as [JEP 472](https://openjdk.org/jeps/472) plans to make the default, the kit carries on without it. Output at a
-Windows console is then monochrome, and a reader that leaves a pipe is reported as a failed write (exit status 74).
+call, as [JEP 472](https://openjdk.org/jeps/472) plans to make the default, the kit carries on without it. Output is
+then laid out for 80 columns unless `COLUMNS` says otherwise, output at a Windows console is monochrome, and a reader
+that leaves a pipe is reported as a failed write (exit status 74).
 
 ## A command that runs until it's stopped
 

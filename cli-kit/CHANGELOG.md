@@ -13,6 +13,12 @@ listed in [Delva's changelog](../CHANGELOG.md#010---2026-10-15).
 - Both jars are named JPMS modules, `app.oreshkov.clikit` and `app.oreshkov.clikit.testing`, rather than automatic
   ones, so a modular program can require them and `jlink` can link it, the kit included, into a runtime image.
 
+### Changed
+
+- At a terminal, output fits the terminal's width when neither `--width` nor `COLUMNS` sets one, rather than 80
+  columns. Asking it is a native call on Linux and macOS too, so a program that grants no native access gets the JDK's
+  warning there as well.
+
 ## [0.5.0] - 2026-11-20
 
 ### Added
