@@ -97,7 +97,8 @@ light and the dark theme:
 
 1. **Settings | Plugins** shows the Delva Tools logo, and the **Delva** tool window its icon on the right stripe.
 2. **Add Store…** lists a store, and warns on a directory without a store; its summary shows, and the list is still
-   there after the IDE restarts.
+   there after the IDE restarts. A store inside the project is saved in `.idea/delva.xml`, and one outside it in
+   `.idea/workspace.xml` only, which the unit tests can't show.
 3. **Documents**: **Show more documents** pages; a double click opens a read-only JSON editor; a store inside the
    project offers to exclude itself from indexing.
 4. **Search**: a JSONPath query with a filter, a key–value search, **Explain**, the refusal of a query that would read
@@ -107,7 +108,15 @@ light and the dark theme:
 6. **Compare** (Ctrl+D) on two documents shows them in the diff viewer.
 7. **Verify Store** reports an intact store, can be cancelled, and with a byte of a data file changed shows its
    problems.
-8. Disabling Delva Tools in **Settings | Plugins** asks for no restart, and neither does enabling it again.
+8. Disabling Delva Tools in **Settings | Plugins** asks for no restart, and neither does enabling it again. When it
+   does ask, the IDE log's `com.intellij.ide.plugins.DynamicPlugins` lines say why; to find what holds the plugin, run
+   with `-XX:+UnlockDiagnosticVMOptions` and set the registry key `ide.plugins.snapshot.on.unload.fail`, and the next
+   failed unload saves a memory snapshot.
+9. **Keyboard only**, no mouse: Tab, Shift+Tab and Escape reach and leave every part of the tool window; the search
+   forms' mnemonics move to their fields; Enter opens a document or hit, and the context menu key opens its menu.
+10. **With a screen reader** (NVDA or JAWS on Windows, VoiceOver on macOS): each list is read with its name, and a
+    search's outcome, such as "No hits.", is read out without moving to it.
+11. **Code | Inspect Code…** over delva-intellij-plugin reports nothing from the Plugin DevKit inspections.
 
 ## How the engine stores data
 

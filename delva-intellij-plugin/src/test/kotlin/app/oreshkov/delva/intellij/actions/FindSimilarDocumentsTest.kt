@@ -6,6 +6,7 @@ import app.oreshkov.delva.JsonStore
 import app.oreshkov.delva.VectorField
 import app.oreshkov.delva.VectorMetric
 import app.oreshkov.delva.intellij.store.DelvaStoreList
+import app.oreshkov.delva.intellij.store.clearStoreLists
 import app.oreshkov.delva.intellij.ui.StoreExplorerPanel
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
@@ -30,7 +31,7 @@ class FindSimilarDocumentsTest : BasePlatformTestCase() {
             JsonStore.create(plain).close()
         }
         val stores = DelvaStoreList.getInstance(project)
-        stores.loadState(DelvaStoreList.Paths())
+        clearStoreLists(project)
         stores.add(vectors)
         stores.add(plain)
         val panel = StoreExplorerPanel(project)

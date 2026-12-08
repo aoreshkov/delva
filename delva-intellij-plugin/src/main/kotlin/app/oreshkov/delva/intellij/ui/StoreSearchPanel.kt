@@ -37,6 +37,7 @@ import com.intellij.ui.dsl.builder.columns
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.dsl.listCellRenderer.textListCellRenderer
 import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.accessibility.AccessibleAnnouncerUtil
 import com.intellij.util.ui.components.BorderLayoutPanel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,6 +45,7 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.TestOnly
 import java.nio.file.Path
 import java.util.Locale
+import javax.accessibility.Accessible
 import javax.swing.JComponent
 import javax.swing.JList
 
@@ -53,7 +55,8 @@ import javax.swing.JList
  * documents. Touched on the EDT only; reads run on the project's coroutine scope.
  */
 internal class StoreSearchPanel(private val project: Project, parent: Disposable) : BorderLayoutPanel(), UiDataProvider {
-    private val stores = DelvaStoresService.getInstance(project)
+    // Fetched where it's used, as the platform asks of services, rather than kept.
+    private val stores: DelvaStoresService get() = DelvaStoresService.getInstance(project)
 
     private val graph = PropertyGraph()
     private val kind = graph.property(Kind.PATH)
@@ -97,6 +100,7 @@ internal class StoreSearchPanel(private val project: Project, parent: Disposable
     init {
         form.registerValidators(parent)
         configureNodeList(list, HitRenderer())
+        list.accessibleContext.accessibleName = DelvaBundle.message("search.hits.list")
 
         addToTop(BorderLayoutPanel().addToTop(form).addToBottom(status))
         addToCenter(ScrollPaneFactory.createScrollPane(list, true))
@@ -295,6 +299,7 @@ internal class StoreSearchPanel(private val project: Project, parent: Disposable
         if (content != null) status.addToCenter(content)
         status.revalidate()
         status.repaint()
+        announce(this, text)
     }
 
     private fun query(): StoreQuery = when (kind.get()) {
@@ -475,6 +480,16 @@ internal fun formatDistance(distance: Float): String = when {
 }
 
 internal fun statusMessage(text: String): JComponent = panel { row { text(StringUtil.escapeXmlEntities(text)) } }
+
+/**
+ * Has a screen reader, when one is running, say [text], which [component] now shows. The line under a form changes
+ * where the focus isn't, so a person who doesn't see it would otherwise not hear "No hits." or why a search failed.
+ */
+internal fun announce(component: Accessible, text: String) {
+    if (text.isNotEmpty() && AccessibleAnnouncerUtil.isAnnouncingAvailable()) {
+        AccessibleAnnouncerUtil.announce(component, text, false)
+    }
+}
 
 /** How the store would find a JSONPath search's documents, as `delva explain` puts it: what each line names and says. */
 private fun planLines(plan: SearchPlan): List<Pair<String, String>> = listOf(

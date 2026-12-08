@@ -5,6 +5,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.SimplePersistentStateComponent
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
+import com.intellij.openapi.components.StoragePathMacros
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.io.FileUtil
@@ -12,8 +13,11 @@ import com.intellij.util.messages.Topic
 import java.nio.file.Path
 
 /**
- * The store directories a project lists in the Delva tool window. They're kept in the project's `delva.xml`, where the
- * platform writes a directory inside the project relative to it, so the list can be shared like run configurations.
+ * The store directories a project lists in the Delva tool window. One inside the project is kept in the project's
+ * `delva.xml`, where the platform writes it relative to the project, so the list can be shared like run configurations.
+ * One outside it, such as under a person's home, is kept in the workspace file, which isn't shared: its path is that
+ * person's and means nothing on another machine. A directory outside the project that `delva.xml` already names stays
+ * there, and listed, until it's removed.
  */
 @Service(Service.Level.PROJECT)
 @State(name = "DelvaStores", storages = [Storage("delva.xml")])
@@ -30,28 +34,41 @@ internal class DelvaStoreList(private val project: Project) :
         internal fun remove(dir: String): Boolean = dirs.remove(dir).also { if (it) incrementModificationCount() }
     }
 
-    val stores: List<Path> get() = state.dirs.map(::pathOf)
+    /** The directories `delva.xml` names, then those the workspace file does, each in the order they were added. */
+    val stores: List<Path> get() = (state.dirs + local.state.dirs).distinct().map(::pathOf)
 
-    /** Adds [dir] at the end unless it's listed already, and returns it as listed. */
+    /**
+     * Adds [dir] at the end unless it's listed already, in `delva.xml` when it's inside the project and in the workspace
+     * file when it isn't, and returns it as listed.
+     */
     fun add(dir: Path): Path {
         val key = keyOf(dir)
-        if (key !in state.dirs) {
-            state.add(key)
+        if (key !in state.dirs && key !in local.state.dirs) {
+            (if (isInProject(dir)) state else local.state).add(key)
             changed()
         }
         return pathOf(key)
     }
 
-    /** Removes [dir], and returns false when it isn't listed. */
+    /** Removes [dir], wherever it's kept, and returns false when it isn't listed. */
     fun remove(dir: Path): Boolean {
-        if (!state.remove(keyOf(dir))) return false
-        changed()
-        return true
+        val key = keyOf(dir)
+        // Both, in case an older version of the plugin, or a person, has put it in each.
+        val removed = state.remove(key) or local.state.remove(key)
+        if (removed) changed()
+        return removed
     }
 
     override fun loadState(state: Paths) {
         super.loadState(state)
-        project.messageBus.syncPublisher(TOPIC).storesChanged()
+        changed()
+    }
+
+    private val local: DelvaLocalStoreList get() = project.service()
+
+    private fun isInProject(dir: Path): Boolean {
+        val base = project.basePath ?: return false
+        return dir.toAbsolutePath().normalize().startsWith(Path.of(base).toAbsolutePath().normalize())
     }
 
     private fun changed() {
@@ -72,5 +89,17 @@ internal class DelvaStoreList(private val project: Project) :
         val TOPIC: Topic<Listener> = Topic(Listener::class.java, Topic.BroadcastDirection.NONE)
 
         fun getInstance(project: Project): DelvaStoreList = project.service()
+    }
+}
+
+/** The directories outside the project that [DelvaStoreList] lists, kept in the workspace file. */
+@Service(Service.Level.PROJECT)
+@State(name = "DelvaLocalStores", storages = [Storage(StoragePathMacros.WORKSPACE_FILE)])
+internal class DelvaLocalStoreList(private val project: Project) :
+    SimplePersistentStateComponent<DelvaStoreList.Paths>(DelvaStoreList.Paths()) {
+
+    override fun loadState(state: DelvaStoreList.Paths) {
+        super.loadState(state)
+        project.messageBus.syncPublisher(DelvaStoreList.TOPIC).storesChanged()
     }
 }

@@ -1,6 +1,7 @@
 package app.oreshkov.delva.intellij.ui
 
 import app.oreshkov.delva.intellij.store.DelvaStoreList
+import app.oreshkov.delva.intellij.store.clearStoreLists
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
@@ -11,7 +12,7 @@ class StoreExplorerPanelTest : BasePlatformTestCase() {
 
     fun `test follows the project's list and keeps a listed store selected`() {
         val stores = DelvaStoreList.getInstance(project)
-        stores.loadState(DelvaStoreList.Paths())
+        clearStoreLists(project)
         val first = stores.add(root.resolve("first"))
 
         val panel = StoreExplorerPanel(project)

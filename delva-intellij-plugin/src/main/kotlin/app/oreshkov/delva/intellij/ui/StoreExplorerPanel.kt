@@ -29,8 +29,6 @@ import javax.swing.ListSelectionModel
 
 /** The Delva tool window's content: the project's stores, and what the selected one holds. */
 internal class StoreExplorerPanel(private val project: Project) : SimpleToolWindowPanel(true, true), Disposable {
-    private val storeList = DelvaStoreList.getInstance(project)
-    private val stores = DelvaStoresService.getInstance(project)
     private val model = CollectionListModel<Path>()
     private val list = JBList(model)
     private val details = StoreDetailsPanel(project)
@@ -45,6 +43,7 @@ internal class StoreExplorerPanel(private val project: Project) : SimpleToolWind
     init {
         list.selectionMode = ListSelectionModel.SINGLE_SELECTION
         list.cellRenderer = StoreRenderer()
+        list.accessibleContext.accessibleName = DelvaBundle.message("explorer.stores")
         list.emptyText.text = DelvaBundle.message("explorer.empty")
         list.emptyText.appendLine(DelvaBundle.message("explorer.empty.add"), SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) {
             addStore(project, this)
@@ -62,7 +61,7 @@ internal class StoreExplorerPanel(private val project: Project) : SimpleToolWind
         project.messageBus.connect(this).subscribe(DelvaStoreList.TOPIC, DelvaStoreList.Listener {
             // The actions change the list on the EDT, and expect to select a store they added right after.
             if (ApplicationManager.getApplication().isDispatchThread) reloadList()
-            else stores.launch { withContext(Dispatchers.EDT) { reloadList() } }
+            else DelvaStoresService.getInstance(project).launch { withContext(Dispatchers.EDT) { reloadList() } }
         })
         reloadList()
     }
@@ -116,7 +115,7 @@ internal class StoreExplorerPanel(private val project: Project) : SimpleToolWind
 
     private fun reloadList() {
         val selected = list.selectedValue
-        val current = storeList.stores
+        val current = DelvaStoreList.getInstance(project).stores
         model.replaceAll(current)
         when {
             selected != null && selected in current -> select(selected)
