@@ -14,7 +14,9 @@ import java.util.regex.PatternSyntaxException
  * I-Regexp has no backreferences or lookaround, but a backtracking matcher can still take exponential time on a
  * pattern like `(a*)*b`. Matching therefore reads the subject through a [CharSequence] that counts every character
  * read and throws [QueryLimitException] after [MAX_STEPS]. The JDK's matcher also recurses once per repetition of a
- * group, so `(a|b)*` over a long enough subject runs out of stack: that throws [QueryLimitException] too.
+ * group, so `(a|b)*` over a long enough subject runs out of stack: that throws [QueryLimitException] too. Iterations
+ * that read no characters escape the step count, so the translation never asks the JDK to run a minimum number of
+ * them (see `Translator.quantifier`).
  */
 internal object IRegexp {
     /** Characters a match may read, counting each re-read: far above what a pattern that doesn't backtrack needs. */
@@ -89,36 +91,57 @@ internal object IRegexp {
 
         private fun take(): Int = re.codePointAt(i).also { i += Character.charCount(it) }
 
-        /** `i-regexp := branch *("|" branch)`. */
-        private fun regexp() {
-            branch()
+        /** `i-regexp := branch *("|" branch)`; whether it can match the empty string. */
+        private fun regexp(): Boolean {
+            var nullable = branch()
             while (peek() == '|'.code) {
                 i++
                 out.append('|')
-                branch()
+                nullable = branch() || nullable
             }
+            return nullable
         }
 
-        /** `branch := *piece`, ending at `|`, `)` or the end; `piece := atom [quantifier]`. */
-        private fun branch() {
+        /**
+         * `branch := *piece`, ending at `|`, `)` or the end; `piece := atom [quantifier]`. Whether it can match the
+         * empty string: when each of its pieces can.
+         */
+        private fun branch(): Boolean {
+            var nullable = true
             var quantified = false
             while (true) {
                 val c = peek()
-                if (c == -1 || c == '|'.code || c == ')'.code) return
+                if (c == -1 || c == '|'.code || c == ')'.code) return nullable
                 if (c == '*'.code || c == '+'.code || c == '?'.code || c == '{'.code) {
                     // Reached only when the piece before can't take it: there is none, or it has a quantifier already.
                     if (quantified) invalid("a quantifier can't follow another: I-Regexp has no lazy (*?) or possessive (*+) quantifiers")
                     invalid("'${c.toChar()}' has nothing before it to repeat; a literal '${c.toChar()}' is written \\${c.toChar()}")
                 }
-                atom()
-                quantified = quantifier()
+                val atomNullable = atom()
+                val start = i
+                val pieceNullable = quantifier(atomNullable)
+                quantified = i != start
+                nullable = nullable && pieceNullable
             }
         }
 
-        /** `quantifier := "*" / "+" / "?" / "{" n ["," [m]] "}"`; whether there was one. */
-        private fun quantifier(): Boolean {
+        /**
+         * `quantifier := "*" / "+" / "?" / "{" n ["," [m]] "}"`, after an atom that can match the empty string when
+         * [atomNullable]; whether the piece can.
+         *
+         * The JDK's matcher runs a repetition's minimum count without checking that an iteration read anything, so
+         * `((){999999999}){999999999}` would spin without reading a character, out of reach of [Budget]. Above the
+         * minimum it stops at an iteration that read nothing. A counted repetition of an atom that can match the empty
+         * string is therefore written with a minimum of 0: `{n,m}` as `{0,m}`, `{n}` as `{0,n}` and `{n,}` as `*`. That
+         * matches the same strings, since iterations that match the empty string make up any count short of n.
+         */
+        private fun quantifier(atomNullable: Boolean): Boolean {
             when (peek()) {
-                '*'.code, '+'.code, '?'.code -> out.appendCodePoint(take())
+                '*'.code, '?'.code -> {
+                    out.appendCodePoint(take())
+                    return true
+                }
+                '+'.code -> out.appendCodePoint(take())
                 '{'.code -> {
                     val open = i
                     i++
@@ -134,13 +157,19 @@ internal object IRegexp {
                     i++
                     // The JDK refuses such a range; I-Regexp's grammar doesn't exclude it, and nothing could match it.
                     if (max != null && min.toInt() > max.toInt()) invalid("the repetition ${re.substring(open, i)} has its minimum above its maximum", open)
-                    out.append('{').append(min)
-                    if (range) out.append(',').append(max.orEmpty())
-                    out.append('}')
+                    when {
+                        !atomNullable || min.toInt() == 0 -> {
+                            out.append('{').append(min)
+                            if (range) out.append(',').append(max.orEmpty())
+                            out.append('}')
+                        }
+                        max == null -> out.append('*')
+                        else -> out.append("{0,").append(max).append('}')
+                    }
+                    return atomNullable || min.toInt() == 0
                 }
-                else -> return false
             }
-            return true
+            return atomNullable
         }
 
         private fun quantExact(open: Int): String {
@@ -151,8 +180,11 @@ internal object IRegexp {
             return re.substring(start, i).also { if (it.length > 9) invalid("a repetition count has at most 9 digits", start) }
         }
 
-        /** `atom := NormalChar / charClass / "(" i-regexp ")"`. */
-        private fun atom() {
+        /**
+         * `atom := NormalChar / charClass / "(" i-regexp ")"`; whether it can match the empty string, as a group can,
+         * and the anchors `^` and `$`.
+         */
+        private fun atom(): Boolean {
             when (val c = peek()) {
                 '('.code -> {
                     val open = i
@@ -160,11 +192,12 @@ internal object IRegexp {
                     if (peek() == '?'.code) invalid(groupConstruct(open), open)
                     out.append("(?:")
                     if (++depth > MAX_GROUP_DEPTH) invalid("groups nest at most $MAX_GROUP_DEPTH deep", open)
-                    regexp()
+                    val nullable = regexp()
                     depth--
                     if (peek() != ')'.code) invalid("the group has no ')'", open)
                     i++
                     out.append(')')
+                    return nullable
                 }
                 '.'.code -> {
                     i++
@@ -177,10 +210,12 @@ internal object IRegexp {
                 '^'.code -> {
                     i++
                     out.append('^')
+                    return true
                 }
                 '$'.code -> {
                     i++
                     out.append("\\z")
+                    return true
                 }
                 else -> {
                     // peek() pairs surrogates into one code point, so one in this range is unpaired.
@@ -189,6 +224,7 @@ internal object IRegexp {
                     literal(take())
                 }
             }
+            return false
         }
 
         /** Why `(?` at [open] isn't I-Regexp, whose groups are only `(…)`: the construct, named as other dialects do. */

@@ -4,6 +4,10 @@ import app.oreshkov.delva.DocumentFilter
 import app.oreshkov.delva.InvalidJsonPathException
 import app.oreshkov.delva.JsonPath
 import app.oreshkov.delva.QueryLimitException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.regex.Pattern
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -11,6 +15,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 /** The RFC 9535 parser and type checker, and the I-Regexp translation; the compliance suite is in JsonPathSelectTest. */
 class JsonPathParserTest {
@@ -207,6 +212,66 @@ class JsonPathParserTest {
         // Recent JDKs memoize `(a+)+b`; a bounded repetition of `.*` still backtracks exponentially.
         val evil = valid("(.*a){12}b")
         assertFailsWith<QueryLimitException> { evil.matches("a".repeat(30) + "c") }
+    }
+
+    @Test
+    fun `a repetition of a group that can match nothing finishes`() {
+        // The JDK runs a repetition's minimum count without checking that an iteration read anything, so a group that
+        // matches the empty string, repeated a fixed number of times, could spin without reading a character.
+        val watchdog = Executors.newSingleThreadExecutor { r -> Thread(r, "iregexp-watchdog").apply { isDaemon = true } }
+        try {
+            val hostile = listOf(
+                "((){999999999}){999999999}", "(a?){999999999}", "(|a){999999999}", "(()*){99999,}", "(^){999999999}",
+                "($|a){999999999}b", "((a?){999999999})+", "((a|b?)(c*)){999999999}x", "(a{0,9}){999999999}",
+            )
+            for (re in hostile) {
+                val pattern = valid(re)
+                for (subject in listOf("", "a".repeat(1024), "b".repeat(1024))) {
+                    val future = watchdog.submit<Unit> {
+                        pattern.matches(subject)
+                        pattern.find(subject)
+                    }
+                    try {
+                        future.get(10, TimeUnit.SECONDS)
+                    } catch (e: TimeoutException) {
+                        fail("'$re' on ${subject.length} chars didn't finish within 10 s", e)
+                    }
+                }
+            }
+        } finally {
+            watchdog.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a repetition of a group that can match nothing matches what the repetition written out matches`() {
+        // Each I-Regexp pattern with a Java pattern that writes its repetition out, one copy of the group per
+        // iteration, which the JDK backtracks through. A repetition the JDK runs a fixed number of times it doesn't
+        // backtrack into: before, (^a?){2} didn't match "a", though its first iteration can match nothing.
+        val pairs = listOf(
+            "(a?){3}" to "(?:a?)(?:a?)(?:a?)", "(a?){2,4}" to "(?:a?)(?:a?)(?:(?:a?)(?:a?)?)?", "(a?){2,}" to "(?:a?)(?:a?)(?:a?)*",
+            "(|ab){3}" to "(?:|ab)(?:|ab)(?:|ab)", "((b*)(a?)){2,3}c" to "(?:b*a?)(?:b*a?)(?:b*a?)?c",
+            "(a*b*){3}" to "(?:a*b*)(?:a*b*)(?:a*b*)", "(^a?){2}" to "(?:^a?)(?:^a?)", "(a?$){2}" to "(?:a?\\z)(?:a?\\z)",
+            "(a?)+" to "(?:a?)(?:a?)*", "(a{0,1}){1}b" to "(?:a?)b", "(ab|){2}a" to "(?:ab|)(?:ab|)a",
+            "(a|ab|){2}c" to "(?:a|ab|)(?:a|ab|)c", "(a?b?){2}ab" to "(?:a?b?)(?:a?b?)ab",
+        )
+        val subjects = (0..6).flatMap { n -> (0 until (1 shl (n * 2)).coerceAtMost(4096)).map { bits -> subject(n, bits) } }.distinct()
+        for ((re, java) in pairs) {
+            val ours = valid(re)
+            val reference = Pattern.compile(java)
+            for (s in subjects) {
+                assertEquals(reference.matcher(s).matches(), ours.matches(s), "'$re' matches '$s'")
+                assertEquals(reference.matcher(s).find(), ours.find(s), "'$re' finds in '$s'")
+            }
+        }
+    }
+
+    /** The string of [n] letters from `abc` that the base-4 digits of [bits] spell, skipping digit 3. */
+    private fun subject(n: Int, bits: Int): String = buildString {
+        for (k in 0 until n) {
+            val digit = (bits shr (2 * k)) and 3
+            if (digit < 3) append("abc"[digit])
+        }
     }
 
     @Test
