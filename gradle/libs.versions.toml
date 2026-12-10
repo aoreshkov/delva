@@ -1,5 +1,5 @@
 [versions]
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 # The standard library and kotlin-test that the published modules ask their consumers for, held apart from the
 # compiler's version so that a newer compiler can't raise it. Its minor is the Kotlin floor that the conventions'
 # apiVersion sets, which they check: IntelliJ 2026.2, the oldest IDE Delva Tools supports, runs Delva on the 2.4
