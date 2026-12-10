@@ -1,5 +1,10 @@
 [versions]
 kotlin = "2.4.21"
+# The standard library and kotlin-test that the published modules ask their consumers for, held apart from the
+# compiler's version so that a newer compiler can't raise it. Its minor is the Kotlin floor that the conventions'
+# apiVersion sets, which they check: IntelliJ 2026.2, the oldest IDE Delva Tools supports, runs Delva on the 2.4
+# standard library. checkPublishedKotlin holds each published module to it.
+kotlinCoreLibraries = "2.4.21"
 kotlinxCoroutines = "1.11.0"
 kotlinxSerialization = "1.13.0"
 kotlinxBenchmark = "0.5.0"
@@ -27,8 +32,8 @@ cli-kit-testing = { module = "app.oreshkov.clikit:cli-kit-testing", version.ref 
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "kotlinxCoroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
-kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
-kotlin-test-junit5 = { module = "org.jetbrains.kotlin:kotlin-test-junit5", version.ref = "kotlin" }
+kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlinCoreLibraries" }
+kotlin-test-junit5 = { module = "org.jetbrains.kotlin:kotlin-test-junit5", version.ref = "kotlinCoreLibraries" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 # No version of its own: it takes that of the JUnit beside it, from junit-bom or Starter. Test runtime only.
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }

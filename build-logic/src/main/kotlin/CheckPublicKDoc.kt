@@ -57,7 +57,7 @@ abstract class CheckPublicKDoc : DefaultTask() {
     }
 
     /** `line: name` for each undocumented declaration of [file]. */
-    private fun undocumented(file: File): List<String> {
+    internal fun undocumented(file: File): List<String> {
         val problems = mutableListOf<String>()
         val scopes = ArrayDeque<Scope>()
         var docLines: MutableList<String>? = null
@@ -88,13 +88,13 @@ abstract class CheckPublicKDoc : DefaultTask() {
                 continue
             }
             if (annotationDepth > 0) {
-                annotationDepth += line.count { it == '(' } - line.count { it == ')' }
+                annotationDepth += parenthesisDepth(line)
                 continue
             }
-            val code = stripped(line)
+            val code = withoutLeadingAnnotations(line)
             val match = declaration.find(code)
             if (line.startsWith("@") && !line.startsWith("@file:") && match == null) {
-                annotationDepth = line.count { it == '(' } - line.count { it == ')' }
+                annotationDepth = parenthesisDepth(line)
                 continue
             }
             if (line.isEmpty() || line.startsWith("//")) {
@@ -162,8 +162,6 @@ abstract class CheckPublicKDoc : DefaultTask() {
         return problems
     }
 
-    private fun stripped(line: String): String = line.replace(leadingAnnotations, "")
-
     /** Whether [doc] describes the property [name]: as `[name]`, or with a `@property` or `@param` tag. */
     private fun names(doc: String, name: String): Boolean =
         Regex("""\[${Regex.escape(name)}]|@(?:property|param) ${Regex.escape(name)}\b""").containsMatchIn(doc)
@@ -172,7 +170,6 @@ abstract class CheckPublicKDoc : DefaultTask() {
         val containers = setOf("class", "interface", "object")
         val visibilities = setOf("public", "internal", "private", "protected")
         val oneLineProperty = Regex("""[(,]\s*(?:public\s+)?va[lr]\s+(\w+)""")
-        val leadingAnnotations = Regex("""^(?:@[\w.:]+(?:\([^)]*\))?\s+)+""")
         val declaration = Regex(
             """^((?:(?:public|internal|private|protected|override|open|abstract|sealed|data|value|enum|annotation|inline|""" +
                 """const|lateinit|operator|infix|suspend|tailrec|external|expect|actual|fun|companion|inner|""" +
@@ -182,6 +179,63 @@ abstract class CheckPublicKDoc : DefaultTask() {
         val enumEntry = Regex("""^([A-Za-z_]\w*)\s*(?:\(.*)?(?:\{.*)?[,;]?$""")
     }
 }
+
+/**
+ * [line] without the annotations it starts with, however their arguments nest: `public fun foo()` from
+ * `@Deprecated("old", ReplaceWith("bar()")) public fun foo()`. An annotation whose arguments go on past the line is
+ * left in place, with whatever follows it.
+ */
+internal fun withoutLeadingAnnotations(line: String): String {
+    var rest = line
+    while (true) {
+        val name = annotationName.find(rest) ?: return rest
+        var end = name.range.last + 1
+        if (rest.getOrNull(end) == '(') end = (closingParenthesis(rest, end) ?: return rest) + 1
+        if (end < rest.length && !rest[end].isWhitespace()) return rest
+        rest = rest.substring(end).trimStart()
+    }
+}
+
+/** How many more parentheses [line] opens than it closes, leaving out those in string and character literals. */
+internal fun parenthesisDepth(line: String): Int {
+    var depth = 0
+    forEachCodeChar(line, 0) { _, char ->
+        if (char == '(') depth++ else if (char == ')') depth--
+        false
+    }
+    return depth
+}
+
+/** The index of the parenthesis that closes the one at [open] in [text], or null when the line doesn't close it. */
+private fun closingParenthesis(text: String, open: Int): Int? {
+    var depth = 0
+    var closing: Int? = null
+    forEachCodeChar(text, open) { index, char ->
+        if (char == '(') depth++ else if (char == ')') depth--
+        (depth == 0).also { if (it) closing = index }
+    }
+    return closing
+}
+
+/**
+ * Calls [action] with each character of [text] from [start] that is code rather than part of a string or character
+ * literal, until it returns true. A `${...}` template inside a string counts as string.
+ */
+private inline fun forEachCodeChar(text: String, start: Int, action: (Int, Char) -> Boolean) {
+    var index = start
+    while (index < text.length) {
+        val char = text[index]
+        if (char == '"' || char == '\'') {
+            index++
+            while (index < text.length && text[index] != char) index += if (text[index] == '\\') 2 else 1
+        } else if (action(index, char)) {
+            return
+        }
+        index++
+    }
+}
+
+private val annotationName = Regex("""^@[\w.:]+""")
 
 /** Registers [CheckPublicKDoc] over the module's main sources as `checkPublicKDoc`. */
 fun Project.registerCheckPublicKDoc(): TaskProvider<CheckPublicKDoc> =

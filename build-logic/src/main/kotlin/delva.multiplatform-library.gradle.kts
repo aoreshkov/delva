@@ -84,8 +84,9 @@ val checkJavaModule = configureJavaModule(
     runtimeClasspath = "jvmRuntimeClasspath",
 )
 
-// Every public declaration has KDoc.
+// Every public declaration has KDoc, and every published Kotlin library dependency is on the floor.
 val checkPublicKDoc = registerCheckPublicKDoc()
+val checkPublishedKotlin = registerCheckPublishedKotlin()
 tasks.named("check") {
-    dependsOn(checkPublicKDoc, checkJavaModule)
+    dependsOn(checkPublicKDoc, checkPublishedKotlin, checkJavaModule)
 }

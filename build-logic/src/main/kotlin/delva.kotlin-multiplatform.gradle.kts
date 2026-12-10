@@ -21,8 +21,12 @@ joinReleaseTrain()
 
 val libs = the<VersionCatalogsExtension>().named("libs")
 
+// The same Kotlin floor as delva.kotlin-jvm: the 2.4 standard library, whichever compiler builds the code.
+val kotlinFloor = KotlinVersion.KOTLIN_2_4
+
 extensions.configure<KotlinMultiplatformExtension> {
     jvmToolchain(25)
+    coreLibrariesVersion = kotlinCoreLibraries(kotlinFloor)
     jvm {
         compilerOptions {
             // The same floor as delva.kotlin-jvm: JDK 22, and no JDK API newer than that.
@@ -32,9 +36,8 @@ extensions.configure<KotlinMultiplatformExtension> {
     }
     compilerOptions {
         allWarningsAsErrors = true
-        // The same Kotlin floor as delva.kotlin-jvm: the 2.4 standard library, whichever compiler builds the code.
-        languageVersion = KotlinVersion.KOTLIN_2_4
-        apiVersion = KotlinVersion.KOTLIN_2_4
+        languageVersion = kotlinFloor
+        apiVersion = kotlinFloor
     }
     sourceSets.named("commonTest") {
         dependencies {

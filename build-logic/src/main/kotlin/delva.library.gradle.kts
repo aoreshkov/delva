@@ -91,8 +91,9 @@ signing {
     signWhenKeyed(project, "publishMavenPublicationToStagingRepository", publishing.publications)
 }
 
-// Every public declaration has KDoc.
+// Every public declaration has KDoc, and every published Kotlin library dependency is on the floor.
 val checkPublicKDoc = registerCheckPublicKDoc()
+val checkPublishedKotlin = registerCheckPublishedKotlin()
 tasks.named("check") {
-    dependsOn(checkPublicKDoc)
+    dependsOn(checkPublicKDoc, checkPublishedKotlin)
 }
