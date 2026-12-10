@@ -34,6 +34,10 @@ updates:
       # checkPluginDistribution: it moves together with delvaTools.version, by hand. Patch releases still come.
       - dependency-name: "app.oreshkov.delva:delva"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      # kotlin-test is on kotlinCoreLibraries, the standard library the published modules ask their consumers for, whose
+      # minor is the Kotlin floor: it moves with the floor, by hand, not with the compiler. Patch releases still come.
+      - dependency-name: "org.jetbrains.kotlin:kotlin-test*"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       gradle:
         patterns: ["*"]

@@ -28,8 +28,14 @@ joinReleaseTrain()
 
 val libs = the<VersionCatalogsExtension>().named("libs")
 
+// The Kotlin floor, held apart from the compiler's version so that a newer compiler can't raise it: consumers need
+// the 2.4 standard library, which IntelliJ 2026.2, the oldest IDE Delva Tools supports, runs Delva on.
+val kotlinFloor = KotlinVersion.KOTLIN_2_4
+
 extensions.configure<KotlinJvmProjectExtension> {
     jvmToolchain(25)
+    // What the published modules depend on, which would otherwise be the compiler's standard library.
+    coreLibrariesVersion = kotlinCoreLibraries(kotlinFloor)
     compilerOptions {
         allWarningsAsErrors = true
         // Consumers need JDK 22 (where the FFM API behind mapped reads became final), not the toolchain's 25.
@@ -37,10 +43,8 @@ extensions.configure<KotlinJvmProjectExtension> {
         jvmTarget = JvmTarget.JVM_22
         // No DefaultImpls classes: there are no pre-2.2 Kotlin consumers to stay binary compatible with.
         freeCompilerArgs.addAll("-Xjdk-release=22", "-jvm-default=no-compatibility")
-        // The Kotlin floor, held apart from the compiler's version so that a newer compiler can't raise it: consumers
-        // need the 2.4 standard library, which IntelliJ 2026.2, the oldest IDE Delva Tools supports, runs Delva on.
-        languageVersion = KotlinVersion.KOTLIN_2_4
-        apiVersion = KotlinVersion.KOTLIN_2_4
+        languageVersion = kotlinFloor
+        apiVersion = kotlinFloor
     }
 }
 
