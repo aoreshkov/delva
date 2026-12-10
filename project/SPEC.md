@@ -451,7 +451,9 @@ call that wasn't acknowledged has taken effect completely or not at all.
 
 `clearType(type)` removes a type from every object that has it when the change is applied, as one atomic change
 with the same durability, and returns how many objects lost it. Objects of deleted documents aren't counted. The name
-stays in `listTypes`.
+stays in `listTypes`. Being one change, a clear's memory isn't bounded by the store's options: while it is applied it
+holds about 32 bytes of heap for each object losing the type, and it adds as many entries to the memtable, which stay
+there until the next flush.
 
 ### 6.2 Reading types
 
