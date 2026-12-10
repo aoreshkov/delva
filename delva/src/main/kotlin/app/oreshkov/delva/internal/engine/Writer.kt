@@ -300,11 +300,14 @@ internal class Writer(
 ) {
     // Type changes of the batch, applied to the memtable with its inserts.
     private var effectCount = 0
-    private var effectDocIds = LongArray(16)
-    private var effectPres = LongArray(16)
-    private var effectLsns = LongArray(16)
-    private var effectNew = IntArray(16)
-    private var effectOld = IntArray(16)
+    private var effectDocIds = LongArray(INITIAL_EFFECTS)
+    private var effectPres = LongArray(INITIAL_EFFECTS)
+    private var effectLsns = LongArray(INITIAL_EFFECTS)
+    private var effectNew = IntArray(INITIAL_EFFECTS)
+    private var effectOld = IntArray(INITIAL_EFFECTS)
+
+    /** How many type changes the writer has room for without growing. For tests. */
+    internal val effectCapacity: Int get() = effectDocIds.size
 
     /** Types assigned earlier in the batch, which later assignments see as the current type. */
     private val assigned = HashMap<NodeKey, Int>()
@@ -617,6 +620,7 @@ internal class Writer(
         } finally {
             usage.smallBatchDone()
             releaseViews()
+            shrinkEffects()
         }
         for (request in batch) {
             val conflict = (request as? WriteRequest.Commit)?.conflict
@@ -876,6 +880,20 @@ internal class Writer(
         effectCount++
     }
 
+    /**
+     * Gives back the room a large batch took, such as a clear of a type that millions of objects have, so that the
+     * writer doesn't hold its peak for as long as the store is open. Ordinary batches keep theirs, to grow less often.
+     */
+    private fun shrinkEffects() {
+        effectCount = 0
+        if (effectDocIds.size <= RETAINED_EFFECTS) return
+        effectDocIds = LongArray(INITIAL_EFFECTS)
+        effectPres = LongArray(INITIAL_EFFECTS)
+        effectLsns = LongArray(INITIAL_EFFECTS)
+        effectNew = IntArray(INITIAL_EFFECTS)
+        effectOld = IntArray(INITIAL_EFFECTS)
+    }
+
     private fun appendFragments(prepared: PreparedInsert) {
         val extents = prepared.commit.extents
         extents.clear()
@@ -961,5 +979,11 @@ internal class Writer(
 
         /** What a deleted or aborted docId costs replay until it is flushed, charged against the memtable. */
         const val ENDED_DOC_BYTES = 16L
+
+        /** The type changes a writer has room for at first. */
+        const val INITIAL_EFFECTS = 16
+
+        /** The most type changes a writer keeps room for after a batch: 4096 take 128 KiB. */
+        const val RETAINED_EFFECTS = 4096
     }
 }
