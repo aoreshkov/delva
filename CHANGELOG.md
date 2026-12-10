@@ -22,6 +22,16 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
   takes about a third less time.
 - On Windows, threads that read one index file at once no longer take turns.
 
+### Fixed
+
+- A `match` or `search` pattern that repeats a group able to match the empty string a fixed number of times now
+  matches every string RFC 9485 says it matches: `(^a?){2}` didn't match `a` before.
+
+### Security
+
+- A `match` or `search` pattern that repeats a group able to match the empty string a fixed number of times, such as
+  `((){999999999}){999999999}`, no longer runs without end. Such a pattern can come from a stored document.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

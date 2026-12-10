@@ -23,6 +23,9 @@ import app.oreshkov.delva.testkit.oracle.JsonPathOracle
 import app.oreshkov.delva.testkit.oracle.JsonPathQueryGen
 import app.oreshkov.delva.testkit.property.Gen
 import app.oreshkov.delva.testkit.property.forAll
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -30,6 +33,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 /**
  * JSONPath search (SPEC.md §10.4): the planned search, which reads only the documents the index names, returns what
@@ -327,6 +331,29 @@ class JsonPathSearchTest {
                 assertEquals(1, store.select(NodeRef(docId, 0), path).use { it.iterator().asSequence().count() }, text)
             }
             assertEquals("'$composed' == '$composed'", store.explain(JsonPathQuery(JsonPath.compile("$[?@.$decomposed == '$decomposed']"))).terms)
+        }
+    }
+
+    @Test
+    fun `a pattern read from a document that repeats a group able to match nothing finishes`() {
+        TestEngines.open(options(creation = CreationOptions(fragmentBytes = 4096), store = StoreOptions(encoderBudgetBytes = 8192))).use { store ->
+            val subject = "a".repeat(1024)
+            val docId = store.insert("""[{"s":"$subject","p":"((){999999999}){999999999}a*"}]""")
+            store.insert("""[{"s":"$subject","p":"(b?){999999999}"}]""")
+            val watchdog = Executors.newSingleThreadExecutor { r -> Thread(r, "search-watchdog").apply { isDaemon = true } }
+            try {
+                val future = watchdog.submit<List<Hit>> {
+                    hits(store.search(JsonPathQuery(JsonPath.compile("$[?match(@.s, @.p)]"), scan = ScanPolicy.ALLOW_SCAN)))
+                }
+                val found = try {
+                    future.get(10, TimeUnit.SECONDS)
+                } catch (e: TimeoutException) {
+                    fail("the search didn't finish within 10 s", e)
+                }
+                assertEquals(listOf(docId.raw), found.map { it.docId })
+            } finally {
+                watchdog.shutdownNow()
+            }
         }
     }
 
