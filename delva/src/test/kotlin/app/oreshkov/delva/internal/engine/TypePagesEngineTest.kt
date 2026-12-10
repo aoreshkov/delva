@@ -109,6 +109,21 @@ class TypePagesEngineTest {
     }
 
     @Test
+    fun `the writer gives back the room a large assignment or clear took`() {
+        TestEngines.open(options()).use { store ->
+            val initial = store.writer.effectCapacity
+            val count = 10_000
+            // [0]{"items":[1][[2]{},[3]{},...]}
+            val docId = store.insert("""{"items":[${List(count) { "{}" }.joinToString(",")}]}""", emptyMap())
+            store.assignTypes(List(count) { node(docId.raw, 2L + it) to "Item" })
+            assertEquals(initial, store.writer.effectCapacity, "after the assignments")
+            assertEquals(count.toLong(), store.clearType("Item"))
+            assertEquals(initial, store.writer.effectCapacity, "after the clear")
+            assertEquals(0, store.countOfType("Item"))
+        }
+    }
+
+    @Test
     fun `in one batch, a clear sees the assignments before it, and the assignments after it see the clear`() {
         val fs = SimulatedFileSystemIo()
         val docIds = TestEngines.open(options(), fs).use { store -> (0 until 2).map { store.insert(doc, types).raw } }

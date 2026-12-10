@@ -26,6 +26,8 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
 
 - A `match` or `search` pattern that repeats a group able to match the empty string a fixed number of times now
   matches every string RFC 9485 says it matches: `(^a?){2}` didn't match `a` before.
+- After `clearType`, or `assignTypes` with many assignments, a store no longer keeps the memory the call took, about
+  32 bytes per object, until it is closed.
 
 ### Security
 
