@@ -1,5 +1,5 @@
 [versions]
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 # The standard library and kotlin-test that the published modules ask their consumers for, held apart from the
 # compiler's version so that a newer compiler can't raise it. Its minor is the Kotlin floor that the conventions'
 # apiVersion sets, which they check: IntelliJ 2026.2, the oldest IDE Delva Tools supports, runs Delva on the 2.4
@@ -8,7 +8,7 @@ kotlinCoreLibraries = "2.4.21"
 kotlinxCoroutines = "1.11.0"
 kotlinxSerialization = "1.13.0"
 kotlinxBenchmark = "0.5.0"
-dokka = "2.3.0"
+dokka = "2.3.1"
 # The released cli-kit that delva-cli builds on and a Delva release ships; its own train's version is clikit.version.
 cliKit = "0.5.0"
 # The released Delva that delva-intellij-plugin bundles, and so the store formats it reads; its own train's version is
