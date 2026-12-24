@@ -115,6 +115,11 @@ internal class MemoryFragmentStore(maxRecordBytes: Int) : FragmentStore {
 internal class SwitchableFragmentStore : FragmentStore {
     var target: FragmentStore = EMPTY
 
+    /** Reads nothing until [target] is set again, and keeps nothing of it reachable. */
+    fun release() {
+        target = EMPTY
+    }
+
     override fun find(docId: Long, pre: Long, kind: Int, seq: Int, into: FragmentView): Boolean = target.find(docId, pre, kind, seq, into)
 
     override fun floor(docId: Long, pre: Long, kind: Int, seq: Int, into: FragmentView): Boolean = target.floor(docId, pre, kind, seq, into)

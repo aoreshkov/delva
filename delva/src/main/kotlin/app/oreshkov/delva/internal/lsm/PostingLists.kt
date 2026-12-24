@@ -137,7 +137,13 @@ internal class PostingListWriter(private val memoryBytes: Int = Int.MAX_VALUE, p
 
 /**
  * The header of a [PostingListWriter] list, validated: its counts and where each block starts and ends, with its last
- * docId ([Long.MAX_VALUE] for the only block of a list without a skip table). Reusable; not thread-safe.
+ * docId ([Long.MAX_VALUE] for the only block of a list without a skip table).
+ *
+ * The skip table of a long list isn't kept: it's read once, to check it and to note where every [stride]-th block is,
+ * and a stretch of [stride] entries is read again when a block in it is asked for. So a list takes at most
+ * [MAX_SAMPLES] notes and one stretch of memory, 24 bytes each, up to the 64 million documents where the stretches
+ * start to grow; the blocks of a search come in order, and mostly from the stretch at hand. Reading a stretch moves
+ * the input. Reusable; not thread-safe.
  */
 internal class PostingListLayout {
     var docFreq: Long = 0
@@ -146,54 +152,131 @@ internal class PostingListLayout {
         private set
     var blockCount: Int = 0
         private set
-    var blockStarts = LongArray(4)
-        private set
-    var blockEnds = LongArray(4)
-        private set
-    var lastDocIds = LongArray(4)
-        private set
 
-    /** Reads the header from [input], leaving it at the first block. */
+    private lateinit var input: ValueInput
+    private var stride = STRIDE
+
+    // Before block `s * stride`: the position of its table entry, where it starts, and the last docId before it.
+    private var sampleEntries = LongArray(1)
+    private var sampleStarts = LongArray(1)
+    private var sampleDocIds = LongArray(1)
+
+    // The stretch at hand: blocks `[first, first + count)`.
+    private var first = 0
+    private var count = 0
+    private var starts = LongArray(5)
+    private var lastDocIds = LongArray(4)
+
+    /** Reads the header from [input], leaving it anywhere. */
     fun read(input: ValueInput) {
+        this.input = input
         docFreq = input.readVarLong()
         postingCount = input.readVarLong()
         blockCount = input.readVarInt((input.remaining / 3).toInt().coerceAtLeast(1))
         if (blockCount < 1 || docFreq < 1 || postingCount < docFreq) input.corrupt("posting list of $blockCount blocks, $docFreq documents, $postingCount postings")
-        if (blockStarts.size < blockCount) {
-            blockStarts = LongArray(blockCount)
-            blockEnds = LongArray(blockCount)
-            lastDocIds = LongArray(blockCount)
+        stride = maxOf(STRIDE, (blockCount - 1) / MAX_SAMPLES + 1)
+        val samples = (blockCount - 1) / stride + 1
+        if (sampleStarts.size < samples) {
+            sampleEntries = LongArray(samples)
+            sampleStarts = LongArray(samples)
+            sampleDocIds = LongArray(samples)
         }
+        val window = minOf(blockCount, stride)
+        if (lastDocIds.size < window) {
+            starts = LongArray(window + 1)
+            lastDocIds = LongArray(window)
+        }
+        first = 0
+        count = window
         if (blockCount == 1) {
-            blockStarts[0] = input.position
-            blockEnds[0] = input.length
+            starts[0] = input.position
+            starts[1] = input.length
             lastDocIds[0] = Long.MAX_VALUE
-        } else {
-            var last = 0L
-            var length = 0L
-            for (b in 0 until blockCount) {
-                val delta = input.readVarLong()
-                if (delta < 0 || last > Long.MAX_VALUE - delta) input.corrupt("skip table docId delta $delta")
-                last += delta
-                lastDocIds[b] = last
-                val bytes = input.readVarLong()
-                if (bytes <= 0 || bytes > input.length) input.corrupt("posting block of $bytes bytes")
-                blockEnds[b] = bytes
-                length += bytes
-            }
-            var start = input.position
-            if (start + length != input.length) input.corrupt("posting blocks of $length bytes in a list of ${input.length}")
-            for (b in 0 until blockCount) {
-                val bytes = blockEnds[b]
-                blockStarts[b] = start
-                start += bytes
-                blockEnds[b] = start
-            }
+            return
         }
+        var last = 0L
+        var length = 0L
+        for (b in 0 until blockCount) {
+            if (b % stride == 0) {
+                sampleEntries[b / stride] = input.position
+                sampleStarts[b / stride] = length
+                sampleDocIds[b / stride] = last
+            }
+            val delta = input.readVarLong()
+            if (delta < 0 || last > Long.MAX_VALUE - delta) input.corrupt("skip table docId delta $delta")
+            last += delta
+            val bytes = input.readVarLong()
+            if (bytes <= 0 || bytes > input.length) input.corrupt("posting block of $bytes bytes")
+            if (b < window) {
+                starts[b] = length
+                lastDocIds[b] = last
+            }
+            length += bytes
+            if (b == window - 1) starts[window] = length
+        }
+        // The blocks follow the table, whose end is only known now.
+        val body = input.position
+        if (body + length != input.length) input.corrupt("posting blocks of $length bytes in a list of ${input.length}")
+        for (s in 0 until samples) sampleStarts[s] += body
+        for (b in 0..window) starts[b] += body
     }
 
+    /** Where block [b] starts. */
+    fun start(b: Int): Long = starts[at(b)]
+
+    /** Where block [b] ends. */
+    fun end(b: Int): Long = starts[at(b) + 1]
+
+    fun lastDocId(b: Int): Long = lastDocIds[at(b)]
+
     /** The docId block [b]'s first delta starts from. */
-    fun baseDocId(b: Int): Long = if (b == 0) 0L else lastDocIds[b - 1]
+    fun baseDocId(b: Int): Long {
+        if (b == 0) return 0L
+        val i = at(b)
+        return if (i > 0) lastDocIds[i - 1] else sampleDocIds[b / stride]
+    }
+
+    /** The first block of `[from, until)` whose last docId is at least [docId], or [until]. */
+    fun firstEndingAt(docId: Long, from: Int, until: Int): Int {
+        // The last stretch whose blocks before it all end below the docId; no later one can hold the answer.
+        var lo = from / stride
+        var hi = (until - 1) / stride
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (sampleDocIds[mid] < docId) lo = mid else hi = mid - 1
+        }
+        var b = maxOf(from, lo * stride)
+        var end = minOf(until, (lo + 1) * stride)
+        while (b < end) {
+            val mid = (b + end) ushr 1
+            if (lastDocId(mid) < docId) b = mid + 1 else end = mid
+        }
+        return b
+    }
+
+    /** The slot of block [b] in the stretch at hand, after reading the stretch that holds it when it's another. */
+    private fun at(b: Int): Int {
+        if (b >= first && b < first + count) return b - first
+        val s = b / stride
+        first = s * stride
+        count = minOf(stride, blockCount - first)
+        input.position = sampleEntries[s]
+        var last = sampleDocIds[s]
+        var start = sampleStarts[s]
+        for (i in 0 until count) {
+            last += input.readVarLong()
+            starts[i] = start
+            lastDocIds[i] = last
+            start += input.readVarLong()
+        }
+        starts[count] = start
+        return b - first
+    }
+
+    companion object {
+        const val STRIDE = 512
+        const val MAX_SAMPLES = 1024
+    }
 }
 
 /**
@@ -204,9 +287,9 @@ internal class PostingListCursor {
     private lateinit var input: ValueInput
     private val layout = PostingListLayout()
     private var blockCount = 0
-    private var blockEnds = LongArray(0)
-    private var lastDocIds = LongArray(0)
     private var block = 0
+    private var blockEnd = 0L
+    private var blockLastDocId = 0L
     private var entriesStart = 0L
     private var previousDocId = 0L
 
@@ -225,8 +308,6 @@ internal class PostingListCursor {
         this.input = input
         layout.read(input)
         blockCount = layout.blockCount
-        blockEnds = layout.blockEnds
-        lastDocIds = layout.lastDocIds
         startBlock(0)
     }
 
@@ -234,17 +315,12 @@ internal class PostingListCursor {
     fun seek(fromDocId: Long) {
         if (docId >= fromDocId) return
         if (blockCount > 1) {
-            var lo = block
-            var hi = blockCount
-            while (lo < hi) {
-                val mid = (lo + hi) ushr 1
-                if (lastDocIds[mid] < fromDocId) lo = mid + 1 else hi = mid
-            }
-            if (lo == blockCount) {
+            val b = if (blockLastDocId >= fromDocId) block else layout.firstEndingAt(fromDocId, block, blockCount)
+            if (b == blockCount) {
                 docId = Long.MAX_VALUE
                 return
             }
-            if (lo > block) startBlock(lo)
+            if (b > block) startBlock(b)
         }
         while (docId < fromDocId) next()
     }
@@ -253,8 +329,8 @@ internal class PostingListCursor {
     fun next() {
         if (docId == Long.MAX_VALUE) return
         input.position = entriesStart + groupBytes
-        if (input.position == blockEnds[block]) {
-            if (blockCount > 1 && docId != lastDocIds[block]) input.corrupt("block $block ends at document $docId, skip table says ${lastDocIds[block]}")
+        if (input.position == blockEnd) {
+            if (blockCount > 1 && docId != blockLastDocId) input.corrupt("block $block ends at document $docId, skip table says $blockLastDocId")
             if (block + 1 == blockCount) {
                 docId = Long.MAX_VALUE
                 return
@@ -286,8 +362,10 @@ internal class PostingListCursor {
     private fun startBlock(b: Int) {
         block = b
         previousDocId = layout.baseDocId(b)
-        input.position = layout.blockStarts[b]
-        if (input.position >= blockEnds[b]) input.corrupt("empty posting block $b")
+        blockEnd = layout.end(b)
+        blockLastDocId = layout.lastDocId(b)
+        input.position = layout.start(b)
+        if (input.position >= blockEnd) input.corrupt("empty posting block $b")
         readGroup()
     }
 
@@ -295,11 +373,11 @@ internal class PostingListCursor {
         val delta = input.readVarLong()
         if (delta < 0 || previousDocId > Long.MAX_VALUE - 1 - delta) input.corrupt("docId delta $delta")
         val id = previousDocId + delta
-        if (blockCount > 1 && id > lastDocIds[block]) input.corrupt("document $id in block $block ending at ${lastDocIds[block]}")
+        if (blockCount > 1 && id > blockLastDocId) input.corrupt("document $id in block $block ending at $blockLastDocId")
         occurrences = input.readVarInt()
         groupBytes = input.readVarInt()
         entriesStart = input.position
-        if (occurrences < 1 || groupBytes < 3L * occurrences || groupBytes > blockEnds[block] - entriesStart) {
+        if (occurrences < 1 || groupBytes < 3L * occurrences || groupBytes > blockEnd - entriesStart) {
             input.corrupt("group of $occurrences postings in $groupBytes bytes")
         }
         docId = id
@@ -349,14 +427,8 @@ internal class ReversePostingListCursor {
         // The first block up to the current one that ends above the bound: every block before it ends at or below the
         // bound, so when this one has no group at or below it, the last group of the block before is the answer. (A
         // document can continue into the next block, so a block ending exactly at the bound isn't the one.)
-        val lastDocIds = layout.lastDocIds
-        var lo = 0
-        var hi = block
-        while (lo < hi) {
-            val mid = (lo + hi) ushr 1
-            if (lastDocIds[mid] <= toDocId) lo = mid + 1 else hi = mid
-        }
-        if (lo != block) load(lo)
+        val b = if (block == 0) 0 else layout.firstEndingAt(toDocId + 1, 0, block)
+        if (b != block) load(b)
         var i = at
         while (i >= 0 && docIds[i] > toDocId) i--
         when {
@@ -399,10 +471,10 @@ internal class ReversePostingListCursor {
     /** Decodes block [b]'s groups into the buffer, positioned after its last group. */
     private fun load(b: Int) {
         val blockCount = layout.blockCount
-        val end = layout.blockEnds[b]
-        val last = layout.lastDocIds[b]
+        val end = layout.end(b)
+        val last = layout.lastDocId(b)
         var previousDocId = layout.baseDocId(b)
-        input.position = layout.blockStarts[b]
+        input.position = layout.start(b)
         if (input.position >= end) input.corrupt("empty posting block $b")
         var n = 0
         while (input.position < end) {
@@ -536,23 +608,37 @@ internal interface TermSource {
 }
 
 /** A term's runs in a posting memtable, from document [from] on in the order [descending] picks. */
-internal class MemtableTermSource(memtable: PostingMemtable, term: ByteArray, from: Long, private val descending: Boolean = false) : TermSource {
-    private val runs = if (descending) memtable.runsDescending(term, from) else memtable.runs(term, from)
+internal class MemtableTermSource(
+    private val memtable: PostingMemtable, private val term: ByteArray, from: Long, private val descending: Boolean = false,
+) : TermSource {
+    private var runs = runsFrom(from)
     private var head: PostingRun? = if (runs.hasNext()) runs.next() else null
+
+    private fun runsFrom(docId: Long): Iterator<PostingRun> = if (descending) memtable.runsDescending(term, docId) else memtable.runs(term, docId)
 
     override val docId: Long get() = head?.docId ?: if (descending) -1L else Long.MAX_VALUE
 
     override fun seek(target: Long) {
-        if (descending) {
-            while (docId > target) skipDocument()
-        } else {
-            while (docId < target) skipDocument()
+        // A target is mostly near; one that isn't is looked up, not walked to over every document between.
+        var steps = 0
+        while (if (descending) docId > target else docId < target) {
+            if (++steps > MAX_STEPS) {
+                runs = runsFrom(target)
+                head = if (runs.hasNext()) runs.next() else null
+                return
+            }
+            skipDocument()
         }
     }
 
     override fun takeRuns(into: DocRuns): Int = advance(into)
 
     override fun skipDocument(): Int = advance(null)
+
+    private companion object {
+        /** Documents stepped over before the memtable is searched for the target. */
+        const val MAX_STEPS = 16
+    }
 
     private fun advance(into: DocRuns?): Int {
         val first = head ?: return 0

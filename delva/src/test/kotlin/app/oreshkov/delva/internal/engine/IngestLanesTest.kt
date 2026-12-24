@@ -7,9 +7,11 @@ import app.oreshkov.delva.InsertSource
 import app.oreshkov.delva.JsonQueryValue
 import app.oreshkov.delva.JsonStore
 import app.oreshkov.delva.KeyValueQuery
+import app.oreshkov.delva.NodeRef
 import app.oreshkov.delva.RejectReason
 import app.oreshkov.delva.ResultMode
 import app.oreshkov.delva.StoreOptions
+import app.oreshkov.delva.TemporaryFileException
 import app.oreshkov.delva.internal.compress.CompressionOptions
 import app.oreshkov.delva.internal.facade.CoroutineJsonStore
 import app.oreshkov.delva.internal.io.FileIo
@@ -245,6 +247,55 @@ class IngestLanesTest {
                 gate.await()
             }
             return fs.open(path, mode)
+        }
+    }
+
+    @Test
+    fun `an insert of long strings and assignments of types wait for memtable room too`() {
+        for (types in listOf(false, true)) {
+            val fs = SimulatedFileSystemIo()
+            val gated = GatedFlushes(fs)
+            val options = options(threshold = if (types) 1L shl 20 else 0, memtableBytes = 16L shl 10, memtableBudgetBytes = 64L shl 10, background = true)
+            Engine.open(dir, options, gated).use { store ->
+                val executor = Executors.newSingleThreadExecutor()
+                try {
+                    val work = if (types) {
+                        val nodes = 500
+                        // [0]{"items":[1][[2]{},[3]{},…]}
+                        val docId = store.insert("""{"items":[${List(nodes) { "{}" }.joinToString(",")}]}""")
+                        executor.submit { repeat(100) { i -> store.assignTypes(List(nodes) { NodeRef(docId, 2L + it) to "T$i" }) } }
+                    } else {
+                        // Thousands of fragments and one posting.
+                        executor.submit { store.insert("""{"s":"${"long ".repeat(400_000)}"}""") }
+                    }
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+                    while (store.indexes.memtableWaits == 0L && System.nanoTime() < deadline) Thread.sleep(5)
+                    assertTrue(store.indexes.memtableWaits > 0, "types=$types: it waits for room")
+                    assertFalse(work.isDone, "types=$types")
+                    gated.open()
+                    work.get(60, TimeUnit.SECONDS)
+                    assertTrue(store.indexes.peakMemtableBytes <= options.memtableBudgetBytes + (128L shl 10), "types=$types: peak ${store.indexes.peakMemtableBytes}")
+                } finally {
+                    gated.open()
+                    executor.shutdownNow()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a temporary file that can't be written fails its insert and not the store`() {
+        val failing = FailingTemporaryFiles(SimulatedFileSystemIo())
+        Engine.open(dir, options(), failing).use { store ->
+            // More keys than the arena holds, so the check for repeated ones goes to a file.
+            val wide = List(5000) { "\"k$it\":$it" }.joinToString(",", """{"all":true,""", "}")
+            failing.fail = true
+            assertFailsWith<TemporaryFileException> { store.insert(wide) }
+            assertEquals(emptyMap(), store.documents())
+            store.insert(doc(1))
+            failing.fail = false
+            store.insert(wide)
+            assertEquals(listOf(doc(1), wide), store.documents().values.toList())
         }
     }
 

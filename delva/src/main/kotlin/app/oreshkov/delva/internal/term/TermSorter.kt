@@ -1,6 +1,7 @@
 package app.oreshkov.delva.internal.term
 
 import app.oreshkov.delva.CorruptionException
+import app.oreshkov.delva.internal.hash.HashSeed
 import app.oreshkov.delva.internal.hash.Xxh3
 import app.oreshkov.delva.internal.payload.FragmentKind
 import java.util.Arrays
@@ -172,7 +173,7 @@ internal class TermSorter(private val bufferBytes: Int, private val sink: TermSi
     }
 
     private fun intern(term: ByteArray, offset: Int, length: Int): Int {
-        val hash = Xxh3.hash64(term, offset, length, 0L)
+        val hash = Xxh3.hash64(term, offset, length, HashSeed.value)
         val h = hash.toInt() xor (hash ushr 32).toInt()
         val mask = table.size - 1
         var slot = h and mask

@@ -3,6 +3,7 @@ package app.oreshkov.delva
 import app.oreshkov.delva.internal.canon.Nfc
 import app.oreshkov.delva.internal.path.PathStep
 import app.oreshkov.delva.internal.path.SingularPath
+import java.util.Collections
 
 /**
  * The options a store is created with, fixed for its whole life: they shape the stored data and the index terms.
@@ -47,8 +48,8 @@ public class CreationOptions private constructor(
     private val vector: VectorField?,
     public val fragmentBytes: Int,
     public val hashTerms: Boolean,
-    public val indexedKeys: Set<String>,
-    public val excludedKeys: Set<String>,
+    indexedKeys: Set<String>,
+    excludedKeys: Set<String>,
     public val minIndexedStringBytes: Int,
     public val maxIndexedStringBytes: Int,
     public val normalization: Normalization,
@@ -68,6 +69,12 @@ public class CreationOptions private constructor(
         null, fragmentBytes, hashTerms, indexedKeys, excludedKeys, minIndexedStringBytes, maxIndexedStringBytes, normalization,
         documentKey,
     )
+
+    /** When not empty, only members with these keys are indexed (SPEC.md §4.1). */
+    public val indexedKeys: Set<String> = immutableCopy(indexedKeys)
+
+    /** Members with these keys are never indexed (SPEC.md §4.1). */
+    public val excludedKeys: Set<String> = immutableCopy(excludedKeys)
 
     /**
      * The JSON path of the string member that names each document, or null for a store without document keys
@@ -200,3 +207,6 @@ public class CreationOptions private constructor(
         }
     }
 }
+
+/** A copy of [set] that no later change of it, nor a cast to a mutable set, can alter: options are values. */
+internal fun <T> immutableCopy(set: Set<T>): Set<T> = if (set.isEmpty()) emptySet() else Collections.unmodifiableSet(LinkedHashSet(set))

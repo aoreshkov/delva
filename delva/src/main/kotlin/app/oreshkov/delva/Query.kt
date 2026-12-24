@@ -181,6 +181,11 @@ public sealed interface JsonQueryValue {
     public data class Num(val value: BigDecimal) : JsonQueryValue {
         /** The number [value], given as a [Long]. */
         public constructor(value: Long) : this(BigDecimal.valueOf(value))
+
+        // By decimal value, as a search compares numbers; BigDecimal's own equality tells 1.0 from 1.
+        override fun equals(other: Any?): Boolean = other is Num && value.compareTo(other.value) == 0
+
+        override fun hashCode(): Int = value.stripTrailingZeros().hashCode()
     }
 
     /** The boolean [value], `true` or `false`, which matches neither strings nor numbers. */

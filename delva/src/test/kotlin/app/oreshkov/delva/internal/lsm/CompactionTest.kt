@@ -1,7 +1,10 @@
 package app.oreshkov.delva.internal.lsm
 
+import app.oreshkov.delva.CorruptionException
 import app.oreshkov.delva.internal.bits.DocIdSet
+import app.oreshkov.delva.internal.bytes.Crc32c
 import app.oreshkov.delva.internal.bytes.GrowableBytes
+import app.oreshkov.delva.internal.bytes.LittleEndian
 import app.oreshkov.delva.internal.engine.Clock
 import app.oreshkov.delva.internal.engine.CompactionOptions
 import app.oreshkov.delva.internal.engine.CompactionPolicy
@@ -175,6 +178,36 @@ class CompactionTest {
         val runs = DocRuns()
         assertTrue(source.takeRuns(runs) > 3, "document 5 is cut into runs of at most 1 KiB")
         assertTrue(merge.postingsRead > merge.postingsWritten, "duplicates across the inputs were dropped")
+    }
+
+    /** A segment of one block whose first [from] reads [to], with the checksum to match: damage no checksum shows. */
+    private fun crafted(kind: Int, from: String, to: String, write: (FileIo) -> Unit): SegmentReader {
+        val path = segment(kind, "crafted", write).path
+        val bytes = fs.bytes(path)
+        val at = String(bytes, Charsets.ISO_8859_1).indexOf(from)
+        check(at >= 0 && from.length == to.length)
+        to.toByteArray().copyInto(bytes, at)
+        val end = LittleEndian.getLong(bytes, bytes.size - SegmentFormat.FOOTER_BYTES + 8).toInt() - 4
+        LittleEndian.putInt(bytes, end, Crc32c.of(bytes, 0, end))
+        fs.open(path, OpenMode.READ_WRITE).use { it.write(0, bytes, 0, bytes.size) }
+        return SegmentReader.open(fileNo++, fs.open(path, OpenMode.READ), cache, kind)
+    }
+
+    @Test
+    fun `entries out of order are corruption to a merge, not a fault of the merged segment`() {
+        val terms = PostingMemtable()
+        for ((i, t) in listOf("aaaa", "bbbb", "cccc").withIndex()) terms.add(PostingRun(t.toByteArray(), 1L + i, 1, 1, encode(listOf(entryOf(1, 1L + i, 1, 0)))))
+        val postings = crafted(SegmentFormat.INDEX_POSTING, "bbbb", "zzzz") { PostingSegments.write(terms, it, 4096) }
+        val (_, merged) = newFile("merged")
+        merged.use { file ->
+            assertFailsWith<CorruptionException> { PostingMerge(listOf(postings), HiddenDocIds.NONE, MergeControl.ALWAYS, { error("no spill") }).write(file, 4096) }
+        }
+
+        val memtable = KeyMemtable()
+        for ((i, k) in listOf("aaaa", "bbbb", "cccc").withIndex()) memtable.add(k.toByteArray(), 1L + i)
+        val keys = crafted(SegmentFormat.INDEX_KEY, "bbbb", "zzzz") { KeySegments.write(memtable, it, 4096) }
+        val (_, mergedKeys) = newFile("merged")
+        mergedKeys.use { file -> assertFailsWith<CorruptionException> { KeySegments.merge(listOf(keys), HiddenDocIds.NONE, MergeControl.ALWAYS, file, 4096) } }
     }
 
     @Test

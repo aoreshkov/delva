@@ -237,7 +237,9 @@ internal object KeySegments {
             val k = c.key
             val docId = docIdOf(k.array, k.size)
             if (docId < 0) throw CorruptionException(inputs[i].source, "key-index entry of ${k.size} bytes in key space ${k.array[0]}")
-            val duplicate = hasLast && Arrays.equals(last.array, 0, last.size, k.array, 0, k.size)
+            val order = if (hasLast) Arrays.compareUnsigned(last.array, 0, last.size, k.array, 0, k.size) else -1
+            if (order > 0) throw CorruptionException(inputs[i].source, "key-index entry before the one it follows")
+            val duplicate = order == 0
             if (!duplicate && !hidden.contains(docId)) {
                 if (c.valueExternal) throw CorruptionException(inputs[i].source, "external key-index value")
                 if (k.array[0].toInt() == KEY) {

@@ -2,7 +2,9 @@ package app.oreshkov.delva.internal.split
 
 import app.oreshkov.delva.DocumentRejectedException
 import app.oreshkov.delva.RejectReason
+import app.oreshkov.delva.internal.parse.Utf8JsonTokenizer
 import app.oreshkov.delva.internal.payload.FragmentKind
+import app.oreshkov.delva.internal.term.IndexPolicy
 import app.oreshkov.delva.testkit.json.OracleJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -92,6 +94,30 @@ class SplitterTest {
         rejected("{$many,\"k499\":0}", options)
         val e = assertFailsWith<DocumentRejectedException> { split("{\"x\":{$many,\"k3\":0},\"y\":1}", options) }
         assertEquals(RejectReason.DUPLICATE_KEY, e.reason)
+    }
+
+    @Test
+    fun `keys up to a quarter of a large fragment are accepted`() {
+        val options = SplitOptions(1 shl 20)
+        val json = """{"${"k".repeat(options.maxAtomBytes)}":1}"""
+        assertEquals(json, reassemble(split(json, options).fragments))
+        assertEquals(RejectReason.LIMIT_EXCEEDED, assertFailsWith<DocumentRejectedException> { split("""{"${"k".repeat(options.maxAtomBytes + 1)}":1}""", options) }.reason)
+    }
+
+    @Test
+    fun `an array under a long key repeats the key in the index only so often, and freely when the key isn't indexed`() {
+        val key = "k".repeat(64 shl 10)
+        val elements = (SplitOptions.MAX_REPEATED_KEY_BYTES / key.length).toInt()
+        fun insert(elements: Int, policy: IndexPolicy) {
+            val options = SplitOptions(1 shl 20, indexPolicy = policy)
+            val fragments = CollectingFragments().also { it.keep = false }
+            val splitter = Splitter(options, fragments, { _, _, _ -> }, CollectingTypes(), MemorySpillFiles())
+            val json = """{"$key":[${"0,".repeat(elements - 1)}0]}"""
+            splitter.split(1, Utf8JsonTokenizer(json.byteInputStream(), options.parseLimits()))
+        }
+        insert(elements, IndexPolicy())
+        assertEquals(RejectReason.LIMIT_EXCEEDED, assertFailsWith<DocumentRejectedException> { insert(elements + 1, IndexPolicy()) }.reason)
+        insert(elements + 1, IndexPolicy(excludedKeys = setOf(key)))
     }
 
     @Test

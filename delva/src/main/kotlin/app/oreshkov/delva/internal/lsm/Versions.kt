@@ -464,7 +464,8 @@ internal object FragmentSegments {
 
     /** Every entry of [segment] in key order. */
     fun entries(segment: SegmentReader): Iterator<FragmentEntry> = object : Iterator<FragmentEntry> {
-        private val cursor = segment.cursor()
+        // A merge reads each block once: admitting them would push out those that searches use.
+        private val cursor = segment.cursor(admit = false)
         private var valid = cursor.first()
 
         override fun hasNext(): Boolean = valid

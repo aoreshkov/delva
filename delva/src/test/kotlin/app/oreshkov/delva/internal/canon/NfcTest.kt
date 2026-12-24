@@ -73,6 +73,21 @@ class NfcTest {
     }
 
     @Test
+    fun `no code point that composes backwards is taken for a safe starter`() {
+        fun safe(cp: Int): Boolean {
+            val utf8 = String(Character.toChars(cp)).toByteArray(Charsets.UTF_8)
+            return Nfc.safeStarterAt(utf8, 0, utf8.size)
+        }
+        for (cp in 0..Character.MAX_CODE_POINT) {
+            if (cp in 0xD800..0xDFFF) continue
+            val decomposed = Normalizer.normalize(String(Character.toChars(cp)), Normalizer.Form.NFD).codePoints().toArray()
+            // Whatever follows the first code point of a decomposition composes onto it, or onto what stands between.
+            for (i in 1 until decomposed.size) assertFalse(safe(decomposed[i]), "U+%04X, part of U+%04X".format(decomposed[i], cp))
+            if (!safe(decomposed[0])) assertFalse(safe(cp), "U+%04X starts with U+%04X".format(cp, decomposed[0]))
+        }
+    }
+
+    @Test
     fun `the tail kept back is the part a following code point could still change`() {
         val bytes = "ab́c".toByteArray(Charsets.UTF_8) // a | b + acute | c
         // The last safe starter is "c"; everything before it may still take another mark.

@@ -685,7 +685,16 @@ internal class DocumentOrderEvaluator(private val evaluator: PathEvaluator, priv
 
     private val doc = evaluator.doc
 
-    private class Frame(val parent: PathNode, val mask: Long, val cursor: StoredDocument.ChildCursor)
+    /**
+     * An open container. Its children after index [last] can't be selected, nor any once [names] is down to 0: how many
+     * of the names the segments select weren't seen yet, or -1 when they select more than names.
+     */
+    private class Frame(val parent: PathNode, val mask: Long, val cursor: StoredDocument.ChildCursor, val last: Long, var names: Int)
+
+    // What `bound` found: the children that the segments applying to a container can select.
+    private var firstIndex = 0L
+    private var lastIndex = 0L
+    private var nameCount = 0
 
     private val stack = ArrayList<Frame>()
     private var pending: PathNode? = null
@@ -705,17 +714,18 @@ internal class DocumentOrderEvaluator(private val evaluator: PathEvaluator, priv
             if (node != null) {
                 pending = null
                 val mask = pendingMask
-                if (node.isContainer && reachesChildren(mask)) stack += Frame(node, mask, doc.children(node))
+                if (node.isContainer && reachesChildren(mask)) open(node, mask)
                 if (mask and state(n) != 0L) return node
                 continue
             }
             val top = stack.lastOrNull() ?: return null
-            val child = top.cursor.next()
+            val child = if (top.names == 0) null else top.cursor.next()?.takeIf { it.index <= top.last }
             if (child == null) {
                 top.cursor.close()
                 stack.removeAt(stack.size - 1)
                 continue
             }
+            if (top.names > 0 && isNamed(top.mask, child)) top.names--
             val mask = childMask(top.parent, top.mask, child)
             if (mask != 0L) {
                 pending = child
@@ -723,6 +733,67 @@ internal class DocumentOrderEvaluator(private val evaluator: PathEvaluator, priv
             }
         }
     }
+
+    /** Starts on the children of [node] that a segment applying to it can select, if there are any. */
+    private fun open(node: PathNode, mask: Long) {
+        bound(node, mask)
+        if (firstIndex > lastIndex || nameCount == 0) return
+        val cursor = doc.children(node)
+        if (firstIndex > 0) cursor.seek(firstIndex)
+        stack += Frame(node, mask, cursor, lastIndex, nameCount)
+    }
+
+    /**
+     * Sets [firstIndex], [lastIndex] and [nameCount] for the children of [node]: a query for one element or member then
+     * reads the PARTs that hold it and not the whole of a split container.
+     */
+    private fun bound(node: PathNode, mask: Long) {
+        firstIndex = 0
+        lastIndex = Long.MAX_VALUE
+        nameCount = -1
+        var from = Long.MAX_VALUE
+        var to = -1L
+        var names = 0
+        val isArray = node.type == NodeType.ARRAY
+        for (k in 0 until n) {
+            if (!applies(mask, k)) continue
+            val segment = query.segments[k]
+            if (segment.descendant) return
+            for (selector in segment.selectors) {
+                when (selector) {
+                    Selector.Wildcard, is Selector.Filter -> return
+                    // Counted once per selector: a name given twice keeps the walk going to the end, which is only slower.
+                    is Selector.Name -> names++
+                    is Selector.Index -> if (isArray) {
+                        val index = if (selector.index >= 0) selector.index else doc.count(node) + selector.index
+                        if (index >= 0) {
+                            from = minOf(from, index)
+                            to = maxOf(to, index)
+                        }
+                    }
+                    // It may count from the end or step back: the whole array is walked.
+                    is Selector.Slice -> if (isArray) return
+                }
+            }
+        }
+        if (isArray) {
+            firstIndex = from
+            lastIndex = to
+        } else {
+            nameCount = names
+        }
+    }
+
+    private fun isNamed(mask: Long, child: PathNode): Boolean {
+        for (k in 0 until n) {
+            if (!applies(mask, k)) continue
+            for (selector in query.segments[k].selectors) if (selector is Selector.Name && hasKey(child, selector)) return true
+        }
+        return false
+    }
+
+    private fun hasKey(child: PathNode, name: Selector.Name): Boolean = child.keyLength == name.utf8.size &&
+        java.util.Arrays.equals(child.keyBytes, child.keyOffset, child.keyOffset + child.keyLength, name.utf8, 0, name.utf8.size)
 
     fun close() {
         for (f in stack) f.cursor.close()
@@ -788,8 +859,7 @@ internal class DocumentOrderEvaluator(private val evaluator: PathEvaluator, priv
     private fun admits(segment: PathSegment, parent: PathNode, child: PathNode): Boolean {
         for (selector in segment.selectors) {
             val admitted = when (selector) {
-                is Selector.Name -> parent.type == NodeType.OBJECT && child.keyLength == selector.utf8.size &&
-                    java.util.Arrays.equals(child.keyBytes, child.keyOffset, child.keyOffset + child.keyLength, selector.utf8, 0, selector.utf8.size)
+                is Selector.Name -> parent.type == NodeType.OBJECT && hasKey(child, selector)
                 Selector.Wildcard -> true
                 is Selector.Index -> parent.type == NodeType.ARRAY &&
                     child.index == (if (selector.index >= 0) selector.index else doc.count(parent) + selector.index)
@@ -850,6 +920,7 @@ internal class PathSearch(
     private val types: TypeIndexView,
     private val typeFilter: Int,
     private val compareCacheBytes: Long,
+    private val maxFilterVisits: Long,
     /** The anchor of the query and the posting sources of its terms, when the search uses one. */
     private val anchor: Anchor? = null,
     private val anchorTerms: List<Candidates.TermDocs> = emptyList(),
@@ -866,7 +937,7 @@ internal class PathSearch(
         private set
     private var stoppedAtBound = false
     override var checkpoint: () -> Unit = {}
-    private val anchors =if (anchor != null) AnchorContainers(anchorTerms, anchor.postingHash) else null
+    private val anchors = if (anchor != null) AnchorContainers(anchorTerms, anchor.postingHash) else null
 
     /** Nodes whose children the document walks considered, for tests and plans. */
     var nodesVisited: Long = 0
@@ -956,7 +1027,8 @@ internal class PathSearch(
                 outerEnd = node.pre + located.size
             }
             if (node.pre <= suppressThrough) continue
-            hit = HitAddress(docId, node.pre, false, located, 0, 0, 0, typeId, node)
+            // Without the node, which would keep every fragment on its way from the root for as long as the hit is held.
+            hit = HitAddress(docId, node.pre, false, located, 0, 0, 0, typeId)
             return true
         }
     }
@@ -1089,7 +1161,8 @@ internal class PathSearch(
             documentsEvaluated++
             d = StoredDocument(fragments, docId)
             root = d.node(0)
-            evaluator = PathEvaluator(d, root, compareCacheBytes)
+            evaluator = PathEvaluator(d, root, compareCacheBytes, maxFilterVisits)
+            evaluator.checkpoint = { checkpoint() }
             if (filter == null || evaluator.test(filter, root)) break
             documentsFiltered++
         }

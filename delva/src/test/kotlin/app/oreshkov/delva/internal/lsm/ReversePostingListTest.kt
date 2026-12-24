@@ -85,6 +85,40 @@ class ReversePostingListTest {
     }
 
     @Test
+    fun `a list whose skip table is read in stretches seeks and walks both ways`() {
+        val random = Random(29)
+        // Two groups more than three stretches of the skip table hold.
+        val count = 3 * PostingListLayout.STRIDE * 128 + 2
+        val groups = groups(random, count)
+        val bytes = write(groups)
+        assertWalk(groups, groups.size - 1, open(bytes), "$count groups")
+        val input = ValueInput()
+        input.openInline(bytes, 0, bytes.size, "test")
+        val forward = PostingListCursor()
+        forward.open(input)
+        for (g in groups) {
+            assertEquals(g.docId, forward.docId)
+            forward.next()
+        }
+        assertEquals(Long.MAX_VALUE, forward.docId)
+
+        // Groups around the edges of the stretches, and anywhere.
+        val edges = (1..3).flatMap { s -> (-2..1).map { s * PostingListLayout.STRIDE * 128 + it } }
+        val targets = (edges + List(200) { random.nextInt(count) }).map { groups[it].docId }
+        val backward = open(bytes)
+        for (target in targets.sortedDescending()) {
+            backward.seek(target - 1)
+            assertEquals(groups.lastOrNull { it.docId < target }?.docId ?: -1, backward.docId, "down to ${target - 1}")
+        }
+        input.openInline(bytes, 0, bytes.size, "test")
+        forward.open(input)
+        for (target in targets.sorted()) {
+            forward.seek(target + 1)
+            assertEquals(groups.firstOrNull { it.docId > target }?.docId ?: Long.MAX_VALUE, forward.docId, "up to ${target + 1}")
+        }
+    }
+
+    @Test
     fun `a document whose groups continue into the next block is read whole`() {
         val random = Random(3)
         // Groups 126 to 130 are one document, straddling the boundary between the first two blocks.

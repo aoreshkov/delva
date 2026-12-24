@@ -54,6 +54,14 @@ private fun buildUnsupportedMessage(directory: Path, version: Int, supported: Li
  */
 public class EngineFailedException(message: String, cause: Throwable? = null) : DelvaException(message, cause)
 
+/**
+ * A temporary file under the store's directory couldn't be written or read, for example because the disk is full: [file]
+ * held what an insert of a very wide object, or a comparison with a large JSON value, doesn't keep in memory. Only that
+ * call fails, and nothing of its document is stored; the store goes on, unlike after an [EngineFailedException].
+ */
+public class TemporaryFileException(public val file: Path, cause: Throwable) :
+    DelvaException("The temporary file $file can't be written or read: ${cause.message ?: cause.javaClass.simpleName}", cause)
+
 /** An insert was rejected; nothing of the document is visible. */
 public class DocumentRejectedException(
     /** Why the document was rejected. */

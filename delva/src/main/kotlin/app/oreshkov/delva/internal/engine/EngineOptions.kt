@@ -7,6 +7,7 @@ import app.oreshkov.delva.internal.log.LogOptions
 import app.oreshkov.delva.internal.parse.ParseLimits
 import app.oreshkov.delva.internal.parse.Utf8JsonTokenizer
 import app.oreshkov.delva.internal.query.Candidates
+import app.oreshkov.delva.internal.query.PathEvaluator
 import app.oreshkov.delva.internal.query.QueryExecutor
 import app.oreshkov.delva.internal.query.TypeQueryPlan
 import app.oreshkov.delva.internal.split.SplitOptions
@@ -64,6 +65,7 @@ internal fun interface Clock {
  * - [typeQueryPlan]: how searches with a type filter run; tests force either plan.
  * - [descendingBufferHits]: hits of one document a descending search keeps at a time; tests make it tiny.
  * - [maxRangeDocuments]: the most documents a JSONPath range comparison collects for one search; tests make it tiny.
+ * - [maxFilterVisits]: the most nodes a JSONPath filter visits to test one value; tests make it small.
  * - [maxDeleteRecordDocIds]: docIds per DELETE record; a larger delete call spans several records.
  * - [compaction]: when and how segments are compacted; [reclaim]: when and how lane files are reclaimed.
  * - [compression]: how fragment payloads are compressed and dictionaries built; off unless
@@ -100,6 +102,7 @@ internal class EngineOptions(
     val typeQueryPlan: TypeQueryPlan = TypeQueryPlan.AUTO,
     val descendingBufferHits: Int = QueryExecutor.DESCENDING_BUFFER_HITS,
     val maxRangeDocuments: Int = Candidates.MAX_RANGE_DOCUMENTS,
+    val maxFilterVisits: Long = PathEvaluator.MAX_FILTER_VISITS,
     val maxDeleteRecordDocIds: Int = DEFAULT_MAX_DELETE_RECORD_DOC_IDS,
     val compaction: CompactionOptions = CompactionOptions(),
     val reclaim: ReclaimOptions = ReclaimOptions(),
@@ -161,7 +164,7 @@ internal class EngineOptions(
         require(this.memtableBytes >= 0 && this.memtableBudgetBytes >= this.memtableBytes) { "memtable budget ${this.memtableBudgetBytes} is below the flush size ${this.memtableBytes}" }
         require(segmentBlockBytes >= 256 && this.vectorSegmentBlockBytes >= 256 && this.blockCacheBytes >= 0 && this.fragmentCacheBytes >= 0)
         require(descendingBufferHits >= 1)
-        require(maxRangeDocuments >= 1)
+        require(maxRangeDocuments >= 1 && maxFilterVisits >= 1)
         require(vectorSearchThreads in 1..StoreOptions.MAX_VECTOR_SEARCH_THREADS && minVectorRangeBytes >= 1)
         require(this.compareCacheBytes >= 0 && this.literalMemoryBytes >= 0)
         // A record of this many docIds stays well below the control record limit.

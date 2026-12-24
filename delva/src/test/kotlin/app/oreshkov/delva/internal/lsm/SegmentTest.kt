@@ -356,6 +356,48 @@ class SegmentTest {
         assertFailsWith<CorruptionException> { SegmentReader.open(99, fs.open(path, OpenMode.READ), ByteCache(0), SegmentFormat.INDEX_FRAGMENT) }
     }
 
+    @Test
+    fun `an index that ends a block before its last key is corruption, not a seek that goes nowhere`() {
+        val entries = TreeMap<ByteArray, ByteArray>(unsigned)
+        repeat(300) { i -> entries["key-%05d".format(i * 7).toByteArray()] = ByteArray(20) }
+        val path = writeSegment(entries, 512)
+        val bytes = fs.bytes(path)
+        val footer = bytes.size - SegmentFormat.FOOTER_BYTES
+        val index = LittleEndian.getLong(bytes, footer + 8).toInt()
+        val length = LittleEndian.getInt(bytes, footer + 16)
+        // The first block's last key, its final digit lowered by one: the index says the block ends there.
+        val at = String(bytes, index, length, Charsets.ISO_8859_1).indexOf("key-") + index
+        val last = String(bytes, at, 9)
+        val lowered = "key-%05d".format(last.drop(4).toInt() - 1)
+        lowered.toByteArray().copyInto(bytes, at)
+        LittleEndian.putInt(bytes, index + length - 4, Crc32c.of(bytes, index, length - 4))
+        val copy = Path.of("seg", "crafted")
+        fs.open(copy, OpenMode.CREATE_NEW).use { it.write(0, bytes, 0, bytes.size) }
+        open(copy).use { reader ->
+            val cursor = reader.cursor()
+            assertFailsWith<CorruptionException> { cursor.seekFloor(lowered.toByteArray() + 0) }
+        }
+        open(path).use { reader -> assertTrue(reader.cursor().seekFloor(lowered.toByteArray())) }
+    }
+
+    @Test
+    fun `a memtable's documents are found near and far, in both orders`() {
+        val memtable = PostingMemtable()
+        val term = "t".toByteArray()
+        val docIds = (0L until 2000L).map { 3 * it }
+        for (d in docIds) memtable.add(PostingRun(term, d, 1, 1, byteArrayOf(1, 2, 3)))
+        val ascending = MemtableTermSource(memtable, term, 0)
+        for (target in listOf(0L, 4L, 30L, 31L, 3000L, 3003L, 5990L, 5997L, 5998L)) {
+            ascending.seek(target)
+            assertEquals(docIds.firstOrNull { it >= target } ?: Long.MAX_VALUE, ascending.docId, "up to $target")
+        }
+        val descending = MemtableTermSource(memtable, term, Long.MAX_VALUE, descending = true)
+        for (target in listOf(5996L, 5990L, 3001L, 2999L, 100L, 3L, 2L, -1L)) {
+            descending.seek(target)
+            assertEquals(docIds.lastOrNull { it <= target } ?: -1, descending.docId, "down to $target")
+        }
+    }
+
     private class Group(val docId: Long, val occurrences: Int, val entries: ByteArray)
 
     private val postingCases: Gen<List<Group>> = Gen { random, size ->

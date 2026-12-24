@@ -410,7 +410,10 @@ internal class SegmentCursor(
         if (!seekRestart(target, offset, length)) {
             // The target is before this block's first key.
             if (b == 0) return invalid()
-            return lastOf(b - 1)
+            if (!lastOf(b - 1)) return false
+            // The index says that block ends before the target; a scan moving down to it would come back here for ever.
+            if (compareKey(target, offset, length) > 0) throw CorruptionException("${segment.source} block ${b - 1}", "the block's last key doesn't match the index")
+            return true
         }
         var found = false
         while (decodeNext()) {

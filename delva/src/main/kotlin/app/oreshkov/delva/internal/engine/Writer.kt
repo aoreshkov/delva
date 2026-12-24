@@ -310,7 +310,7 @@ internal class Writer(
     internal val effectCapacity: Int get() = effectDocIds.size
 
     /** Types assigned earlier in the batch, which later assignments see as the current type. */
-    private val assigned = HashMap<NodeKey, Int>()
+    private var assigned = HashMap<NodeKey, Int>()
 
     /** Types cleared earlier in the batch: objects that had one before the batch and aren't in [assigned] have none. */
     private val clearedTypes = HashSet<Int>()
@@ -343,7 +343,7 @@ internal class Writer(
 
     // DocIds deleted or aborted since the last freeze: replay collects each of them until a flush persists them.
     private var endedSinceFreeze = 0L
-    private val batchDeleted = HashSet<Long>()
+    private var batchDeleted = HashSet<Long>()
     private var thread: Thread? = null
 
     /** LSN of the last control record appended. */
@@ -620,12 +620,14 @@ internal class Writer(
         } finally {
             usage.smallBatchDone()
             releaseViews()
-            shrinkEffects()
+            shrinkBuffers()
         }
         for (request in batch) {
             val conflict = (request as? WriteRequest.Commit)?.conflict
             if (conflict != null) request.done.completeExceptionally(conflict) else request.done.complete(lsn)
         }
+        // An idle writer would keep the last batch's requests, and with them the ids of a large one.
+        batch.clear()
     }
 
     private fun releaseViews() {
@@ -884,7 +886,11 @@ internal class Writer(
      * Gives back the room a large batch took, such as a clear of a type that millions of objects have, so that the
      * writer doesn't hold its peak for as long as the store is open. Ordinary batches keep theirs, to grow less often.
      */
-    private fun shrinkEffects() {
+    private fun shrinkBuffers() {
+        if (assigned.size > RETAINED_EFFECTS) assigned = HashMap() else assigned.clear()
+        if (batchDeleted.size > RETAINED_EFFECTS) batchDeleted = HashSet() else batchDeleted.clear()
+        if (deletes.size > RETAINED_EFFECTS) deletes = LongArray(INITIAL_EFFECTS)
+        batchKeys.clear()
         effectCount = 0
         if (effectDocIds.size <= RETAINED_EFFECTS) return
         effectDocIds = LongArray(INITIAL_EFFECTS)

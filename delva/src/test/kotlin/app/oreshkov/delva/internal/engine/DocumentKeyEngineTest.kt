@@ -137,6 +137,11 @@ class DocumentKeyEngineTest {
             assertEquals(docId, store.get("k1"))
             assertEquals(RejectReason.KEY_MISSING, assertFailsWith<DocumentRejectedException> { store.insert("""{"meta":{"the key":["x"]}}""") }.reason)
         }
+        // A second key repeats a member name, whatever the two would be together.
+        TestEngines.open(options()).use { store ->
+            val half = "x".repeat(CreationOptions.MAX_DOCUMENT_KEY_BYTES * 2 / 3)
+            assertEquals(RejectReason.DUPLICATE_KEY, assertFailsWith<DocumentRejectedException> { store.insert("""{"id":"$half","id":"$half"}""") }.reason)
+        }
         assertFailsWith<InvalidJsonPathException> { CreationOptions(documentKey = "$") }
         assertFailsWith<InvalidJsonPathException> { CreationOptions(documentKey = "$..id") }
     }

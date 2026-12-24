@@ -1,5 +1,6 @@
 package app.oreshkov.delva.internal.query
 
+import app.oreshkov.delva.QueryLimitException
 import app.oreshkov.delva.internal.bytes.GrowableBytes
 import app.oreshkov.delva.internal.canon.CanonicalNumber
 import app.oreshkov.delva.internal.compare.CompareSettings
@@ -30,7 +31,7 @@ internal abstract class NodeStream : AutoCloseable {
  * Evaluates RFC 9535 queries over one stored document ([doc]) as section 2 of the RFC defines them: [nodes] gives a
  * query's nodelist in the RFC's order, duplicates included, and [test] decides a filter expression for one node.
  *
- * Nodelists are streams pulled one node at a time: a segment holds the node it's working on and a cursor over that
+ * Nodelists are streams pulled one node at a time: each segment holds the node it's working on and a cursor over that
  * node's children, and a descendant segment a stack of cursors as deep as the document. Nothing is materialized,
  * except, for a slice with a negative step, the elements it selects from one PART (or from an unsplit array), which
  * it returns in reverse before it reads the PART before.
@@ -39,7 +40,10 @@ internal abstract class NodeStream : AutoCloseable {
  * strings by code points (their UTF-8 bytes), objects and arrays by the streaming comparison of SPEC.md §9. `$`
  * inside a filter is [root]. Not thread-safe.
  */
-internal class PathEvaluator(val doc: StoredDocument, var root: PathNode, private val compareCacheBytes: Long = DEFAULT_COMPARE_CACHE_BYTES) {
+internal class PathEvaluator(
+    val doc: StoredDocument, var root: PathNode, private val compareCacheBytes: Long = DEFAULT_COMPARE_CACHE_BYTES,
+    private val maxFilterVisits: Long = MAX_FILTER_VISITS,
+) {
     private val leftKey = GrowableBytes(64)
     private val rightKey = GrowableBytes(64)
     private val compareStats = CompareStats()
@@ -49,11 +53,25 @@ internal class PathEvaluator(val doc: StoredDocument, var root: PathNode, privat
     var filterTests: Long = 0
         private set
 
+    /** Runs every few nodes visited, however long the next result takes; it may throw to end the evaluation. */
+    var checkpoint: () -> Unit = {}
+
+    private var visits = 0L
+
+    /** Whether a filter is being tested, and the value of [visits] at which that test has visited too many nodes. */
+    private var testing = false
+    private var visitLimit = Long.MAX_VALUE
+
+    private fun visit() {
+        if (++visits and CHECKPOINT_MASK == 0L) checkpoint()
+        if (visits > visitLimit) throw QueryLimitException("a filter visited more than $maxFilterVisits nodes for one value")
+    }
+
     /** The nodelist of [query]: from [root] when it's absolute, else from [current]. */
     fun nodes(query: PathQuery, current: PathNode): NodeStream {
-        var stream: NodeStream = Single(if (query.absolute) root else current)
-        for (segment in query.segments) stream = SegmentStream(stream, segment)
-        return stream
+        visit()
+        val start = if (query.absolute) root else current
+        return if (query.segments.isEmpty()) Single(start) else SegmentsStream(start, query.segments)
     }
 
     // ---- segments -------------------------------------------------------------------------------------------------
@@ -62,54 +80,94 @@ internal class PathEvaluator(val doc: StoredDocument, var root: PathNode, privat
         override fun next(): PathNode? = node.also { node = null }
     }
 
+    /** [segments] applied one after another, from [start] on. A loop, not a stream per segment: a query may have thousands. */
+    private inner class SegmentsStream(start: PathNode, segments: List<PathSegment>) : NodeStream() {
+        private val states = segments.map { SegmentState(it) }
+
+        /** The segment asked for its next node: the ones after it wait for a node to work on. */
+        private var at = 0
+
+        init {
+            states[0].start(start)
+        }
+
+        override fun next(): PathNode? {
+            while (at >= 0) {
+                val node = states[at].next()
+                when {
+                    node == null -> at--
+                    at == states.size - 1 -> return node
+                    else -> states[++at].start(node)
+                }
+            }
+            return null
+        }
+
+        override fun close() {
+            for (s in states) s.close()
+        }
+    }
+
     /**
-     * One segment applied to each node of [input] in turn: a child segment applies its selectors to the node, a
-     * descendant segment to the node and to each of its descendants in document order (RFC 9535 section 2.5.2.2).
+     * One segment applied to a node ([start]): a child segment applies its selectors to the node, a descendant segment
+     * to the node and to each of its descendants in document order (RFC 9535 section 2.5.2.2).
      */
-    private inner class SegmentStream(private val input: NodeStream, private val segment: PathSegment) : NodeStream() {
-        private val stack = ArrayList<StoredDocument.ChildCursor>()
+    private inner class SegmentState(private val segment: PathSegment) {
+        private val stack = ArrayList<StoredDocument.ChildCursor>(0)
         private var visiting: PathNode? = null
         private var selector = 0
         private var selected: NodeStream? = null
 
-        override fun next(): PathNode? {
+        fun start(node: PathNode) {
+            visiting = node
+            selector = 0
+            visit()
+        }
+
+        /** The next node the segment selects from the one it was started on, or null after the last. */
+        fun next(): PathNode? {
             while (true) {
                 selected?.let { s ->
-                    s.next()?.let { return it }
+                    s.next()?.let {
+                        visit()
+                        return it
+                    }
                     s.close()
                     selected = null
                     selector++
                 }
-                val node = visiting
-                if (node != null && selector < segment.selectors.size) {
+                val node = visiting ?: return null
+                if (selector < segment.selectors.size) {
                     selected = select(segment.selectors[selector], node)
                     continue
                 }
-                visiting = nextVisit() ?: return null
+                visiting = nextVisit(node)
                 selector = 0
             }
         }
 
         /** The next node to apply the selectors to. */
-        private fun nextVisit(): PathNode? {
-            if (!segment.descendant) return input.next()
+        private fun nextVisit(visited: PathNode): PathNode? {
+            if (!segment.descendant) return null
             // Pre-order: the children of the node just visited come next, then its following siblings.
-            visiting?.let { if (it.isContainer) stack += doc.children(it) }
+            if (visited.isContainer) stack += doc.children(visited)
             while (stack.isNotEmpty()) {
                 val top = stack[stack.size - 1]
-                top.next()?.let { return it }
+                top.next()?.let {
+                    visit()
+                    return it
+                }
                 top.close()
                 stack.removeAt(stack.size - 1)
             }
-            return input.next()
+            return null
         }
 
-        override fun close() {
+        fun close() {
             selected?.close()
             selected = null
             for (c in stack) c.close()
             stack.clear()
-            input.close()
         }
     }
 
@@ -213,13 +271,29 @@ internal class PathEvaluator(val doc: StoredDocument, var root: PathNode, privat
 
     // ---- filters --------------------------------------------------------------------------------------------------
 
-    /** Whether [expr] is true with [current] as `@`. */
+    /**
+     * Whether [expr] is true with [current] as `@`. Throws [QueryLimitException] once its queries, those of the filters
+     * inside them included, visited more than [maxFilterVisits] nodes: a query of a few segments can select a small
+     * document's nodes more often than any run could count.
+     */
     fun test(expr: LogicalExpr, current: PathNode): Boolean {
+        if (testing) return holds(expr, current)
+        testing = true
+        visitLimit = visits + maxFilterVisits
+        try {
+            return holds(expr, current)
+        } finally {
+            testing = false
+            visitLimit = Long.MAX_VALUE
+        }
+    }
+
+    private fun holds(expr: LogicalExpr, current: PathNode): Boolean {
         filterTests++
         return when (expr) {
-            is LogicalExpr.Or -> expr.items.any { test(it, current) }
-            is LogicalExpr.And -> expr.items.all { test(it, current) }
-            is LogicalExpr.Not -> !test(expr.expr, current)
+            is LogicalExpr.Or -> expr.items.any { holds(it, current) }
+            is LogicalExpr.And -> expr.items.all { holds(it, current) }
+            is LogicalExpr.Not -> !holds(expr.expr, current)
             is LogicalExpr.Exists -> nodes(expr.query, current).use { it.next() != null }
             is LogicalExpr.Test -> logical(expr.call, current)
             is LogicalExpr.Comparison -> compare(value(expr.left, current), expr.op, value(expr.right, current))
@@ -406,7 +480,7 @@ internal class PathEvaluator(val doc: StoredDocument, var root: PathNode, privat
         if (a.size != b.size || doc.count(a) != doc.count(b)) return false
         val left = side(a)
         val right = side(b)
-        return Comparison(left, right, settings) { null }.use { it.isEqual() }
+        return Comparison(left, right, settings, checkpoint) { null }.use { it.isEqual() }
     }
 
     private fun side(node: PathNode): CompareSide {
@@ -419,6 +493,12 @@ internal class PathEvaluator(val doc: StoredDocument, var root: PathNode, privat
 
     companion object {
         const val DEFAULT_COMPARE_CACHE_BYTES: Long = 4L shl 20
+
+        /** Nodes the queries of one filter may visit to test one value (SPEC.md §10.2). */
+        const val MAX_FILTER_VISITS: Long = 100_000_000
+
+        /** The checkpoint runs once per this many nodes visited, plus one. */
+        private const val CHECKPOINT_MASK = 0xFFFL
 
         private val EMPTY = object : NodeStream() {
             override fun next(): PathNode? = null

@@ -122,6 +122,20 @@ class NormalizationEngineTest {
     }
 
     @Test
+    fun `ignored keys and paths match stored ones in either spelling`() {
+        for ((normalization, matches) in listOf(Normalization.NFC to true, Normalization.NONE to false)) {
+            TestEngines.open(options(normalization)).use { store ->
+                val a = CompareOperand.Stored(app.oreshkov.delva.NodeRef(store.insert("""{"$composedKey":1,"x":0}"""), 0))
+                val b = CompareOperand.Json("""{"$composedKey":2,"x":0}""")
+                assertEquals(matches, store.isEqual(a, b, CompareOptions(ignoreKeys = setOf(decomposedKey))), "$normalization key")
+                assertEquals(matches, store.isEqual(a, b, CompareOptions(ignorePaths = setOf("$['$decomposedKey']"))), "$normalization path")
+                assertEquals(matches, store.diff(a, b, app.oreshkov.delva.DiffOptions(ignoreKeys = setOf(decomposedKey))).isEmpty(), "$normalization diff")
+                assertTrue(store.isEqual(a, b, CompareOptions(ignoreKeys = setOf(composedKey))))
+            }
+        }
+    }
+
+    @Test
     fun `keys that differ only in spelling are duplicates`() {
         TestEngines.open(options(Normalization.NFC)).use { store ->
             val e = assertFailsWith<DocumentRejectedException> {

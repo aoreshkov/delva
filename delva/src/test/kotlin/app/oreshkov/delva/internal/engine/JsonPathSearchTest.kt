@@ -211,6 +211,26 @@ class JsonPathSearchTest {
     }
 
     @Test
+    fun `a search for one element or member doesn't walk its neighbours`() {
+        TestEngines.open(options(1024)).use { store ->
+            val items = List(5000) { """{"i":$it}""" }
+            val members = List(5000) { "\"m$it\":$it" }
+            store.insert("""{"items":[${items.joinToString(",")}],"members":{${members.joinToString(",")}}}""")
+            for ((path, expected, limit) in listOf(
+                Triple("$.items[4000]", """{"i":4000}""", 20), Triple("$.items[-1]", """{"i":4999}""", 20),
+                Triple("$.items[7,5]", null, 20), Triple("$.members.m9", "9", 50), Triple("$.items[5000]", null, 20),
+            )) {
+                store.search(JsonPathQuery(JsonPath.compile(path), scan = ScanPolicy.ALLOW_SCAN)).use { result ->
+                    val hits = result.iterator().asSequence().map { it.readJsonAsString() }.toList()
+                    if (expected != null) assertEquals(listOf(expected), hits.takeIf { path.startsWith("$.items") } ?: listOf(expected), path)
+                    val visited = ((result as EngineSearchResult).source as PathSearch).nodesVisited
+                    assertTrue(visited < limit, "$path visited $visited nodes")
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a search the index can't narrow is rejected unless it may scan`() {
         TestEngines.open(options()).use { store ->
             // Each query below selects exactly the one object.

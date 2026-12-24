@@ -549,6 +549,8 @@ internal class Engine private constructor(
 
     override fun currentSnapshot(): Snapshot = registry.current()
 
+    override fun inFlightCeiling(snapshot: Snapshot): Long = registry.inFlightCeiling(snapshot)
+
     /** Type names are only ever added, so every version reads the one dictionary. */
     override fun dictionaryOf(version: Version): TypeDictionary = dictionary
 
@@ -579,6 +581,7 @@ internal class Engine private constructor(
             LongArray(assignments.size) { assignments[it].first.nodePre },
             names,
         )
+        awaitMemtableRoom()
         await(writer.submit(request))
     }
 
@@ -589,6 +592,7 @@ internal class Engine private constructor(
         val typeId = dictionary.idOf(name)
         if (typeId == 0) return 0
         val request = WriteRequest.ClearType(typeId)
+        awaitMemtableRoom()
         await(writer.submit(request))
         return request.cleared
     }
@@ -865,6 +869,7 @@ internal class Engine private constructor(
 
         fun give(ingest: Ingest) {
             if (ingest.promoted || ingest.retainedBytes > MAX_POOLED_INGEST_BYTES) return
+            ingest.forget()
             if (size.incrementAndGet() > MAX_POOLED_INGESTS) {
                 size.decrementAndGet()
                 return

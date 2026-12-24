@@ -7,6 +7,7 @@ import app.oreshkov.delva.JsonPathTemplate
 import app.oreshkov.delva.NodeRef
 import app.oreshkov.delva.QueryLimitException
 import app.oreshkov.delva.StoreOptions
+import app.oreshkov.delva.internal.query.PathEvaluator
 import app.oreshkov.delva.testkit.json.JsonGen
 import app.oreshkov.delva.testkit.json.JsonProfile
 import app.oreshkov.delva.testkit.json.JsonText
@@ -25,6 +26,7 @@ import app.oreshkov.delva.testkit.property.forAll
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -52,9 +54,10 @@ class JsonPathSelectTest {
         }
     }
 
-    private fun options(t: Int) = EngineOptions(
+    private fun options(t: Int, maxFilterVisits: Long = PathEvaluator.MAX_FILTER_VISITS) = EngineOptions(
         CreationOptions(fragmentBytes = t), StoreOptions(encoderBudgetBytes = maxOf(2 * t, 1024), maxDepth = 512),
         sorterBytes = 4096, keyArenaBytes = 1024, keySeed = 7, log = TestEngines.LOG, backgroundFlush = false,
+        maxFilterVisits = maxFilterVisits,
     )
 
     @Test
@@ -252,6 +255,30 @@ class JsonPathSelectTest {
             assertEquals(listOf("$['c']=2@5"), select(4, "$.c"))
             assertEquals(listOf("$[0]=1@3", "$[2]=3@6"), select(2, "$[?@ != \$[1]]"))
             assertEquals(listOf("$=4@7"), select(7, "$"))
+        }
+    }
+
+    @Test
+    fun `a query of thousands of segments needs no stack for each`() {
+        TestEngines.open(options(64)).use { store ->
+            val docId = store.insert("""{"a":[1]}""")
+            val path = JsonPath.compile("$" + "[0]".repeat(4000))
+            store.select(NodeRef(docId, 0), path).use { assertFalse(it.iterator().hasNext()) }
+        }
+    }
+
+    @Test
+    fun `a filter that selects the same nodes over and over ends at the limit`() {
+        TestEngines.open(options(64 * 1024, maxFilterVisits = 100_000)).use { store ->
+            val docId = store.insert("[".repeat(300) + "]".repeat(300))
+            store.select(NodeRef(docId, 0), JsonPath.compile("$[?count(@..*..*..*..*..*) > 0]")).use { result ->
+                assertFailsWith<QueryLimitException> { result.iterator().hasNext() }
+            }
+            // The limit is for one value: testing many small ones doesn't add up to it.
+            val wide = store.insert(List(60_000) { "[$it]" }.joinToString(",", "[", "]"))
+            store.select(NodeRef(wide, 0), JsonPath.compile("$[?@[0] == 59999]")).use { assertEquals(1, it.iterator().asSequence().count()) }
+            // Outside a filter the caller sees every node, and ends it whenever they like.
+            store.select(NodeRef(docId, 0), JsonPath.compile("$..*..*")).use { assertEquals(299 * 298 / 2, it.iterator().asSequence().count()) }
         }
     }
 
