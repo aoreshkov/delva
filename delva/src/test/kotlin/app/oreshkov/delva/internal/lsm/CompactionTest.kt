@@ -211,6 +211,18 @@ class CompactionTest {
     }
 
     @Test
+    fun `a segment whose file can't be closed is let go like any other`() {
+        val m = PostingMemtable()
+        m.add(PostingRun(term(1), 1, 1, 1, encode(listOf(entryOf(1, 1, 1, 0)))))
+        val handle = segment(SegmentFormat.INDEX_POSTING, "posting") { PostingSegments.write(m, it, 256) }
+        fs.failNextClose { it == handle.path }
+        handle.retain()
+        handle.markObsolete()
+        handle.release()
+        assertTrue(!fs.exists(handle.path), "and its file is deleted")
+    }
+
+    @Test
     fun `a stop request ends a merge`() {
         val m = PostingMemtable()
         for (d in 0L until 50L) m.add(PostingRun(term(1), d, 1, 1, encode(listOf(entryOf(1, d, 1, 0)))))

@@ -191,19 +191,30 @@ class DurableEngineTest {
     }
 
     @Test
-    fun `an open that can't read a log file's header deletes nothing`() {
+    fun `an open that can't read the header of an unlisted log file deletes nothing`() {
         val fs = SimulatedFileSystemIo()
+        Engine.open(dir, options(), fs).close()
+        val metadata = fs.files().filter { it.fileName.toString().startsWith("MANIFEST") || it.fileName.toString() == "CURRENT" }.associateWith { fs.bytes(it) }
         Engine.open(dir, options(), fs).use { it.insert(doc(1)) }
-        fs.restart()
-        // A MANIFEST from before the log files were created: they are on disk and not listed.
-        val lane = fs.files().single { it.fileName.toString().startsWith("lane-S") }
-        val before = fs.files()
-        val failing = object : FileSystemIo by fs {
-            override fun open(path: Path, mode: OpenMode): FileIo = if (path == lane) throw IOException("Too many open files") else fs.open(path, mode)
+        // The metadata from before the log files were created, as a crash leaves it: they are on disk and not listed.
+        for (path in fs.files().filter { it.fileName.toString().startsWith("MANIFEST") || it.fileName.toString() == "CURRENT" }) fs.delete(path)
+        for ((path, bytes) in metadata) {
+            fs.open(path, OpenMode.CREATE_NEW).use {
+                it.write(0, bytes, 0, bytes.size)
+                it.force(true)
+            }
         }
-        assertEquals("Too many open files", assertFailsWith<IOException> { Engine.open(dir, options(), failing) }.message)
-        assertTrue(fs.files().containsAll(before.filter { it.fileName.toString().startsWith("lane") || it.fileName.toString().startsWith("ctl") }))
-        Engine.open(dir, options(), fs).use { assertEquals(1, it.documents().size) }
+        fs.syncDirectory(dir)
+        fs.restart()
+        val logs = fs.files().filter { it.parent.fileName.toString() in setOf(LogFiles.DATA_DIR, LogFiles.CONTROL_DIR) }.associateWith { fs.bytes(it).toList() }
+        assertTrue(logs.size >= 2, "$logs")
+        for (unreadable in logs.keys) {
+            val failing = object : FileSystemIo by fs {
+                override fun open(path: Path, mode: OpenMode): FileIo = if (path == unreadable) throw IOException("Too many open files") else fs.open(path, mode)
+            }
+            assertEquals("Too many open files", assertFailsWith<IOException> { Engine.open(dir, options(), failing) }.message)
+            assertEquals(logs, logs.keys.filter { fs.exists(it) }.associateWith { fs.bytes(it).toList() }, "after $unreadable couldn't be read")
+        }
     }
 
     @Test

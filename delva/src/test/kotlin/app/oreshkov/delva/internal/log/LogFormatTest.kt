@@ -23,6 +23,8 @@ import app.oreshkov.delva.internal.payload.PayloadFormat
 import app.oreshkov.delva.internal.types.TypeDictionary
 import app.oreshkov.delva.testkit.Golden
 import app.oreshkov.delva.testkit.toHex
+import java.io.IOException
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -494,6 +496,77 @@ class LogFormatTest {
         reader.next()
         reader.next()
         assertEquals(RecordReader.INVALID, reader.next(), "a record cut by the end of the range")
+    }
+
+    @Test
+    fun `a COMMIT whose extents share bytes, or whose docId no store gives out, is damage`() {
+        fun read(commit: CommitInfo) {
+            val bytes = record { ControlRecords.writeCommit(it, 8, commit) }
+            val body = ControlRecords.Body("test")
+            body.open(bytes, LogFormat.RECORD_HEADER_BYTES, lengthOf(bytes), RecordType.COMMIT)
+            body.readCommit(CommitInfo())
+        }
+        read(commit().also { it.extents.add(5, 200, 264) })
+        read(commit().also { it.docId = DocIdSet.MAX_DOC_ID })
+        assertFailsWith<CorruptionException> { read(commit().also { it.extents.add(5, 192, 264) }) }
+        assertFailsWith<CorruptionException> { read(commit().also { it.docId = DocIdSet.MAX_DOC_ID + 1 }) }
+    }
+
+    @Test
+    fun `the search for a valid record gives up on bytes made to look like records`() {
+        val fs = SimulatedFileSystemIo()
+        val path = Path.of("d", "f")
+        fs.createDirectories(path.parent)
+        // At every offset a header with a known type and the longest body, and no checksum that matches.
+        val body = 256 shl 10
+        val headers = 2 * (RecordReader.MAX_PROBED_BYTES / body).toInt()
+        val bytes = ByteArray(headers * LogFormat.ALIGNMENT + body + LogFormat.RECORD_HEADER_BYTES)
+        for (i in 0 until headers) {
+            LittleEndian.putShort(bytes, i * LogFormat.ALIGNMENT, LogFormat.RECORD_MAGIC.toShort())
+            bytes[i * LogFormat.ALIGNMENT + 2] = RecordType.FRAGMENT.toByte()
+            LittleEndian.putInt(bytes, i * LogFormat.ALIGNMENT + 4, body)
+        }
+        fs.open(path, OpenMode.CREATE_NEW).use { it.write(0, bytes, 0, bytes.size) }
+        fs.open(path, OpenMode.READ).use { io ->
+            val reader = RecordReader(body)
+            reader.open(io, 0, io.size())
+            assertFalse(reader.hasValidRecordFrom(0))
+            assertTrue(reader.gaveUp)
+            // A few of them, as damage leaves, are looked through to the end.
+            reader.open(io, (headers - 8L) * LogFormat.ALIGNMENT, io.size())
+            assertFalse(reader.hasValidRecordFrom((headers - 8L) * LogFormat.ALIGNMENT))
+            assertFalse(reader.gaveUp)
+        }
+    }
+
+    @Test
+    fun `a MANIFEST that can't be read or is gone is passed over, and why is kept`() {
+        val manifest = Manifest(1, 4096, 8192, false, nextFileNo = 2, nextDocId = 1, lastLsn = 0, files = emptyList())
+        fun read(no: Long): Manifest = when (no) {
+            4L -> throw IOException("Too many open files")
+            3L -> throw NoSuchFileException("MANIFEST-000003")
+            2L -> throw CorruptionException("MANIFEST-000002", "checksum")
+            else -> manifest
+        }
+        val failures = ManifestStore.Failures()
+        assertEquals(manifest, ManifestStore.firstReadable(listOf(4, 3, 2, 1), failures, ::read))
+        assertEquals("Too many open files", failures.unreadable?.message)
+        assertNotNull(failures.damaged)
+        val gone = ManifestStore.Failures()
+        assertNull(ManifestStore.firstReadable(listOf(3), gone, ::read))
+        assertNull(gone.unreadable)
+    }
+
+    @Test
+    fun `file numbers end where a fragment location can't address them`() {
+        fun files(nextFileNo: Long) = LogFiles(
+            SimulatedFileSystemIo(), Path.of("db"), LogOptions(), ManifestStore(SimulatedFileSystemIo(), Path.of("db")),
+            LogFiles.StoreInfo(4096, 8192, false), manifestNo = 1, nextFileNo = nextFileNo, files = emptyList(),
+        )
+        assertEquals(LogFiles.MAX_FILE_NO, files(LogFiles.MAX_FILE_NO).allocateFileNo())
+        assertFailsWith<IOException> { files(LogFiles.MAX_FILE_NO + 1).allocateFileNo() }
+        assertEquals(LogFiles.MAX_FILE_NO, LogFiles.parseControl(LogFiles.controlName(LogFiles.MAX_FILE_NO)))
+        assertNull(LogFiles.parseControl(LogFiles.controlName(LogFiles.MAX_FILE_NO + 1)))
     }
 
     @Test
