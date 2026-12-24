@@ -20,6 +20,13 @@ internal class RecordReader(private val maxBodyBytes: Int) {
     private var bufferLength = 0
     private val crc = Crc32c()
 
+    /** Bytes of what looked like records and weren't, that [hasValidRecordFrom] checksummed since [open]. */
+    private var probed = 0L
+
+    /** Whether [hasValidRecordFrom] stopped short of the end because it checksummed too much in vain. */
+    var gaveUp: Boolean = false
+        private set
+
     /** Scan limit (exclusive). */
     var end: Long = 0
         private set
@@ -52,6 +59,8 @@ internal class RecordReader(private val maxBodyBytes: Int) {
         position = from
         bufferStart = 0
         bufferLength = 0
+        probed = 0
+        gaveUp = false
     }
 
     /** Reads the record at [position]: [RECORD], [END] or [INVALID] (position unchanged). */
@@ -84,6 +93,10 @@ internal class RecordReader(private val maxBodyBytes: Int) {
     /**
      * Whether a valid record starts at any aligned offset in `[from, end)`. If so, [position] is set to it (not yet
      * read); otherwise [position] is unchanged.
+     *
+     * Only bytes with the magic, a known type and a possible length are checksummed. Bytes made to look like that at
+     * every offset would each cost a checksum of the largest body, so the search gives up ([gaveUp]) after
+     * [MAX_PROBED_BYTES] in all, far more than what a torn write or damage leaves.
      */
     fun hasValidRecordFrom(from: Long): Boolean {
         val saved = position
@@ -91,17 +104,29 @@ internal class RecordReader(private val maxBodyBytes: Int) {
         while (end - at >= LogFormat.RECORD_HEADER_BYTES) {
             if (!load(at, 2)) break
             val p = (at - bufferStart).toInt()
-            if ((LittleEndian.getShort(buffer, p).toInt() and 0xFFFF) == LogFormat.RECORD_MAGIC) {
+            if ((LittleEndian.getShort(buffer, p).toInt() and 0xFFFF) == LogFormat.RECORD_MAGIC && plausible(at)) {
+                if (probed > MAX_PROBED_BYTES) {
+                    gaveUp = true
+                    break
+                }
                 position = at
                 if (next() == RECORD) {
                     position = at
                     return true
                 }
+                probed += LittleEndian.getInt(buffer, (at - bufferStart).toInt() + 4)
             }
             at += LogFormat.ALIGNMENT
         }
         position = saved
         return false
+    }
+
+    /** Whether the header at [at] has a known type and a length that a record there can have. */
+    private fun plausible(at: Long): Boolean {
+        if (!load(at, LogFormat.RECORD_HEADER_BYTES)) return false
+        val p = (at - bufferStart).toInt()
+        return RecordType.isKnown(buffer[p + 2].toInt() and 0xFF) && LittleEndian.getInt(buffer, p + 4) in 0..maxBodyBytes
     }
 
     /** Makes `[at, at + length)` available in the buffer; false if the file is shorter. */
@@ -128,5 +153,8 @@ internal class RecordReader(private val maxBodyBytes: Int) {
 
         /** How many bytes from a zero magic on must be zero for [next] to call it the end. */
         const val END_PROBE_BYTES: Int = 4096
+
+        /** How many bytes [hasValidRecordFrom] checksums in vain, between two calls of [open], before it gives up. */
+        const val MAX_PROBED_BYTES: Long = 256L shl 20
     }
 }

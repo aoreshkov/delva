@@ -201,9 +201,10 @@ public interface JsonStore : ReadableJsonStore {
          * (SPEC.md §8.1). It takes no lock and never changes anything in [dir]: it reads what the writer had written
          * when it opened, and catches up with what the writer writes later on [SecondaryJsonStore.refresh].
          *
-         * Of [options], the caches and [StoreOptions.ioParallelism] apply; what concerns writing is ignored, and files
-         * are never mapped, whatever [StoreOptions.mmapReads] says. The store must be on a local file system of the
-         * writer's host. While open, it holds a file handle for each log and index file of the state it reads.
+         * Of [options], [StoreOptions.ioParallelism] and [StoreOptions.vectorSearchThreads] apply; what concerns writing
+         * is ignored, and files are never mapped, whatever [StoreOptions.mmapReads] says. The store must be on a local
+         * file system of the writer's host. While open, it holds two file handles for each log and index file of the
+         * state it reads.
          *
          * Throws [StoreNotFoundException] when [dir] holds no store, and then reads nothing; [UnsupportedFormatException]
          * when the store is in a format this version of Delva doesn't read; [CorruptionException] when the store's
@@ -211,10 +212,10 @@ public interface JsonStore : ReadableJsonStore {
          * can't be read, or the writer changed them faster than they could be read.
          */
         public fun openSecondary(dir: Path, options: StoreOptions = StoreOptions()): SecondaryJsonStore =
-            openSecondary(dir, options, JdkFileSystemIo(mmapReads = false))
+            openSecondary(dir, options, JdkFileSystemIo(mmapReads = false, outlivesDelete = true))
 
         internal fun openSecondary(dir: Path, options: StoreOptions, io: FileSystemIo): SecondaryJsonStore =
-            CoroutineSecondaryJsonStore(SecondaryEngine.open(dir, io) { creation -> EngineOptions(creation, options) }, options.ioParallelism)
+            CoroutineSecondaryJsonStore(SecondaryEngine.open(dir, io) { creation -> EngineOptions(creation, options.copy(encoderBudgetBytes = null)) }, options.ioParallelism)
 
         /**
          * Empties the store in [dir], which must not be open, leaving it as [create] left it: it keeps the

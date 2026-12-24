@@ -362,10 +362,12 @@ whose segments fit in memory.
 
 ## Using it from Java
 
-Delva is a Kotlin API. `DocId` is a value class, so `insert`, `delete` and everything else that takes or returns one
-has a JVM name Java cannot spell — the write path is effectively Kotlin-only. The one place that is fixed is
-`Durability`, whose static `periodic(java.time.Duration)` factory stands in for a constructor Java cannot call either.
-A Java facade is on the [roadmap](ROADMAP.md).
+Delva is a Kotlin API. `DocId` is a value class, so a function with one directly in its signature, such as `insert`,
+`upsert`, `replace`, `delete` or `get`, has a JVM name Java cannot spell, and Java cannot create a `DocId` either. The
+blocking functions without one keep their names, so Java can search, count, select, compare and verify, and call
+`insertAll` and `deleteAll`, whose `DocId`s are inside collections and opaque there. `Durability` has a static
+`periodic(java.time.Duration)` factory, which stands in for a constructor Java cannot call. A Java facade is on the
+[roadmap](ROADMAP.md).
 
 ## Compatibility
 
@@ -394,6 +396,6 @@ Two opt-in markers qualify the API within a release:
   it needs `@OptIn(ExperimentalDelvaApi::class)`. The mark is lifted once a release has shipped a declaration
   unchanged, and the [changelog](../CHANGELOG.md) says when.
 - `@DelvaImplementationApi` marks the interfaces that are Delva's to implement: `ReadableJsonStore`, `JsonStore`,
-  `SecondaryJsonStore`, their blocking faces, `SearchResult`, `SearchHit`, `SelectResult` and `SelectedNode`. Calling
-  them needs no opt-in. Implementing one, as a test fake does, needs `@OptIn(DelvaImplementationApi::class)`, because
+  `SecondaryJsonStore`, their blocking faces, `SearchResult`, `SearchHit`, `VectorSearchResult`, `VectorHit`,
+  `SelectResult` and `SelectedNode`. Calling them needs no opt-in. Implementing one, as a test fake does, needs `@OptIn(DelvaImplementationApi::class)`, because
   minor releases add members to them.

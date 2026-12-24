@@ -446,32 +446,55 @@ internal abstract class Candidates(val descending: Boolean) {
         }
     }
 
-    /** A range with more documents than a search collects; see [of]. */
-    class RangeTooWide(val range: Requirement.Range) : RuntimeException(null, null, false, false)
+    /** A range with more documents than a search collects, alone or [together] with the ranges before it; see [of]. */
+    class RangeTooWide(private val range: Requirement.Range, private val together: Boolean) : RuntimeException(null, null, false, false) {
+        /** What is wrong with [searched], the query or filter, when one range collects at most [max] documents. */
+        fun describe(searched: String, max: Int): String =
+            if (together) {
+                "the ranges of $searched up to ${range.text} match more than ${RANGE_BUDGET * max} documents together"
+            } else {
+                "the range ${range.text} of $searched matches more than $max documents"
+            }
+    }
 
     companion object {
         /** The most documents a range requirement collects for one search, unless [of] is given another limit. */
         const val MAX_RANGE_DOCUMENTS: Int = 1 shl 20
 
+        /** The documents all ranges of one search collect together, as a multiple of what one may. */
+        const val RANGE_BUDGET: Long = 4
+
         /**
-         * The candidates of [requirement] from document [from] on, in the order [descending] picks; each term's
-         * [TermDocs] is also put in [terms], keyed by [key]. A range is read up front into a list of documents; one
-         * with more than [maxRangeDocuments] throws [RangeTooWide], or, with [wideRange], narrows nothing:
-         * [wideRange] stands for every document.
+         * The candidates of [requirement] from document [from] on, in the order [descending] picks. Every occurrence of
+         * a term reads its postings through a source of its own: sources only move forward, so branches that shared one
+         * would move it past each other's documents. A range is read up front into a list of documents; one with more
+         * than [maxRangeDocuments], or that takes the ranges past [RANGE_BUDGET] times as many together, throws
+         * [RangeTooWide], or, with [wideRange], narrows nothing: [wideRange] stands for every document.
          */
         fun of(
             requirement: Requirement,
             version: Version,
             from: Long,
             descending: Boolean = false,
-            terms: MutableMap<String, TermDocs> = HashMap(),
             wideRange: (() -> Candidates)? = null,
             maxRangeDocuments: Int = MAX_RANGE_DOCUMENTS,
-        ): Candidates = when (requirement) {
-            is Requirement.Term -> terms.getOrPut(key(requirement.term.term)) { TermDocs(version, requirement.term.term, from, descending) }
-            is Requirement.Range -> rangeDocs(requirement, version, from, descending, maxRangeDocuments)?.let { DocList(it, descending) } ?: wideRange?.invoke() ?: throw RangeTooWide(requirement)
-            is Requirement.All -> All(requirement.items.map { of(it, version, from, descending, terms, wideRange, maxRangeDocuments) }, descending)
-            is Requirement.AnyOf -> AnyOf(requirement.items.map { of(it, version, from, descending, terms, wideRange, maxRangeDocuments) }, descending)
+        ): Candidates {
+            var budget = RANGE_BUDGET * maxRangeDocuments
+            fun build(r: Requirement): Candidates = when (r) {
+                is Requirement.Term -> TermDocs(version, r.term.term, from, descending)
+                is Requirement.Range -> {
+                    val docs = rangeDocs(r, version, from, descending, minOf(maxRangeDocuments.toLong(), budget).toInt())
+                    if (docs != null) {
+                        budget -= docs.size
+                        DocList(docs, descending)
+                    } else {
+                        wideRange?.invoke() ?: throw RangeTooWide(r, together = budget < maxRangeDocuments)
+                    }
+                }
+                is Requirement.All -> All(r.items.map(::build), descending)
+                is Requirement.AnyOf -> AnyOf(r.items.map(::build), descending)
+            }
+            return build(requirement)
         }
 
         /**
@@ -496,27 +519,33 @@ internal abstract class Candidates(val descending: Boolean) {
             }
             val low = if (descending) 0L else from
             val high = if (descending) from else Long.MAX_VALUE
-            if (!scan(version, range.from, low, high, out, 2L * max, exact)) return null
-            if (!scan(version, range.lossyPrefix, low, high, out, 2L * max, lossy)) return null
+            if (!scan(version, range.from, low, high, out, max, exact)) return null
+            if (!scan(version, range.lossyPrefix, low, high, out, max, lossy)) return null
             out.sortDistinct()
-            return if (out.size > max) null else out
+            if (out.size > max) return null
+            out.trim()
+            return out
         }
 
         /**
-         * Adds the documents in `[low, high]` of the terms from [start] on that [accept] takes; false once more than
-         * [limit] were added.
+         * Adds the documents in `[low, high]` of the terms from [start] on that [accept] takes; false once they are more
+         * than [max]. A document comes once per term and source that has it, so the list drops its repeats whenever it
+         * holds twice [max], and only what is left counts.
          */
-        private fun scan(version: Version, start: ByteArray, low: Long, high: Long, out: LongList, limit: Long, accept: (ByteArray, Int) -> Int): Boolean {
+        private fun scan(version: Version, start: ByteArray, low: Long, high: Long, out: LongList, max: Int, accept: (ByteArray, Int) -> Int): Boolean {
+            fun add(docId: Long): Boolean {
+                out.add(docId)
+                if (out.size <= 2L * max) return true
+                out.sortDistinct()
+                return out.size <= max
+            }
             for (m in version.memtables) {
                 val runs = m.postings.runsFrom(start)
                 while (runs.hasNext()) {
                     val run = runs.next()
                     val verdict = accept(run.term, run.term.size)
                     if (verdict == 1) break
-                    if (verdict == 0 && run.docId in low..high) {
-                        out.add(run.docId)
-                        if (out.size > limit) return false
-                    }
+                    if (verdict == 0 && run.docId in low..high && !add(run.docId)) return false
                 }
             }
             for (s in version.postingSegments) {
@@ -530,8 +559,7 @@ internal abstract class Candidates(val descending: Boolean) {
                         val source = SegmentTermSource.at(cursor)
                         source.seek(low)
                         while (source.docId != Long.MAX_VALUE && source.docId <= high) {
-                            out.add(source.docId)
-                            if (out.size > limit) return false
+                            if (!add(source.docId)) return false
                             source.skipDocument()
                         }
                     }
@@ -569,6 +597,11 @@ internal class LongList {
         size = n
     }
 
+    /** Gives back the memory past the last value. */
+    fun trim() {
+        if (values.size > size) values = values.copyOf(size)
+    }
+
     /** Index of the first value ≥ [v], or [size]. */
     fun ceiling(v: Long): Int {
         var lo = 0
@@ -586,10 +619,8 @@ internal class LongList {
  * walk reaches them: [advanceTo] moves to the first at or after a `pre`, which only grows during a walk. Memory is
  * the terms' posting cursors, whatever the number of containers.
  */
-internal class AnchorContainers(terms: List<Candidates.TermDocs>, private val pathHash: Int) {
-    // Each source once: a term the query repeats shares one.
-    private val terms = terms.distinct()
-    private val heads = LongArray(this.terms.size)
+internal class AnchorContainers(private val terms: List<Candidates.TermDocs>, private val pathHash: Int) {
+    private val heads = LongArray(terms.size)
 
     /** The current container, [Long.MAX_VALUE] past the last. */
     var head: Long = Long.MAX_VALUE

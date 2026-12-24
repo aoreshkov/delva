@@ -24,13 +24,16 @@ internal inline fun <T> uninterruptibly(wait: () -> T): T {
 }
 
 /**
- * Runs [block] on a new virtual thread and waits for it without being interruptible. Nothing else can reach that
- * thread, so no interrupt can close a channel while [block] forces it: an interrupted `force` loses its result, and
- * the bytes it covered would be in an unknown state.
+ * Runs [block] on a new thread and waits for it without being interruptible. Nothing else can reach that thread, so no
+ * interrupt can close a channel while [block] forces it: an interrupted `force` loses its result, and the bytes it
+ * covered would be in an unknown state.
+ *
+ * It is a platform thread because callers wait here holding monitors. Before JDK 24 a virtual thread that waits in a
+ * monitor keeps its carrier, so callers on virtual threads could hold every carrier a virtual force thread needs.
  */
 internal fun <T> onOwnThread(block: () -> T): T {
     val task = FutureTask(block)
-    Thread.ofVirtual().name("delva-force").start(task)
+    Thread.ofPlatform().daemon().name("delva-force").start(task)
     return uninterruptibly {
         try {
             task.get()

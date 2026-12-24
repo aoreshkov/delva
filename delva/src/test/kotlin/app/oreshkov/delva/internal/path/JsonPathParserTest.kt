@@ -223,13 +223,21 @@ class JsonPathParserTest {
             val hostile = listOf(
                 "((){999999999}){999999999}", "(a?){999999999}", "(|a){999999999}", "(()*){99999,}", "(^){999999999}",
                 "($|a){999999999}b", "((a?){999999999})+", "((a|b?)(c*)){999999999}x", "(a{0,9}){999999999}",
+                // Ways to match nothing, which multiply with each copy.
+                "(^|^)".repeat(40) + "c", "(|)".repeat(40) + "c", "(a?|b?)".repeat(40) + "c", "(^?|a)".repeat(40) + "c", "^?".repeat(40) + "c",
+                "($|$)".repeat(40) + "c", "$?".repeat(40) + "c", "^*".repeat(40) + "c",
             )
             for (re in hostile) {
                 val pattern = valid(re)
                 for (subject in listOf("", "a".repeat(1024), "b".repeat(1024))) {
                     val future = watchdog.submit<Unit> {
-                        pattern.matches(subject)
-                        pattern.find(subject)
+                        for (match in listOf(pattern::matches, pattern::find)) {
+                            try {
+                                match(subject)
+                            } catch (_: QueryLimitException) {
+                                // Refused after a bounded number of steps.
+                            }
+                        }
                     }
                     try {
                         future.get(10, TimeUnit.SECONDS)
@@ -254,6 +262,8 @@ class JsonPathParserTest {
             "(a*b*){3}" to "(?:a*b*)(?:a*b*)(?:a*b*)", "(^a?){2}" to "(?:^a?)(?:^a?)", "(a?$){2}" to "(?:a?\\z)(?:a?\\z)",
             "(a?)+" to "(?:a?)(?:a?)*", "(a{0,1}){1}b" to "(?:a?)b", "(ab|){2}a" to "(?:ab|)(?:ab|)a",
             "(a|ab|){2}c" to "(?:a|ab|)(?:a|ab|)c", "(a?b?){2}ab" to "(?:a?b?)(?:a?b?)ab",
+            "^?a" to "(?:^)?a", "a$?b?" to "a(?:\\z)?b?", "(^|a)b" to "(?:^|a)b", "(|b)$" to "(?:|b)\\z", "^*(a|)$+" to "(?:^)*(?:a|)(?:\\z)+",
+            "" to "", "a|" to "a|", "^$" to "^\\z",
         )
         val subjects = (0..6).flatMap { n -> (0 until (1 shl (n * 2)).coerceAtMost(4096)).map { bits -> subject(n, bits) } }.distinct()
         for ((re, java) in pairs) {

@@ -8,6 +8,8 @@ import app.oreshkov.delva.VerifyPhase
 import app.oreshkov.delva.VerifyProgress
 import app.oreshkov.delva.VerifyReport
 import app.oreshkov.delva.internal.bytes.ByteReader
+import app.oreshkov.delva.internal.compress.DictionaryFiles
+import app.oreshkov.delva.internal.compress.FragmentCodecs
 import app.oreshkov.delva.internal.io.FileIo
 import app.oreshkov.delva.internal.log.CommitInfo
 import app.oreshkov.delva.internal.log.ControlRecords
@@ -211,7 +213,9 @@ internal class Scrub(engine: ReadEngine, private val scrubbed: ScrubView, privat
                             advance(to - at)
                             continue
                         }
-                        if (!newest && whole) issue(VerifyIssueKind.LOG_RECORD, "$name@$at", "the file ends without SEAL")
+                        if (newest) {
+                            issue(VerifyIssueKind.LOG_RECORD, "$name@$at", "the control log ends at LSN $lastLsn, before the last record of the store at LSN ${snapshot.lsn}")
+                        } else if (whole) issue(VerifyIssueKind.LOG_RECORD, "$name@$at", "the file ends without SEAL")
                         advance(size - at)
                         return true
                     }
@@ -466,10 +470,20 @@ internal class Scrub(engine: ReadEngine, private val scrubbed: ScrubView, privat
         if (reader.type != RecordType.FRAGMENT) return -1
         return try {
             FragmentRecords.decode(reader.bytes, reader.bodyOffset, reader.bodyLength, byteReader, view, "lane file $fileNo@${reader.recordStart}", options.split.maxRecordBytes)
-            if (view.docId != docId) -1 else view.rawLength.toLong()
+            if (view.docId != docId) return -1
+            if (view.codecId == FragmentCodecs.DEFLATE_DICT) checkDictionary(view.dictId, docId)
+            view.rawLength.toLong()
         } catch (_: CorruptionException) {
             -1
         }
+    }
+
+    private val missingDictionaries = HashSet<Int>()
+
+    /** The dictionary a fragment of document [docId] was compressed with: without it, no such fragment can be read. */
+    private fun checkDictionary(id: Int, docId: Long) {
+        if (scrubbed.codecs.dictionary(id) != null || !missingDictionaries.add(id)) return
+        issue(VerifyIssueKind.FILE, "${DictionaryFiles.DIR}/${DictionaryFiles.name(id)}", "the compression dictionary is missing or damaged, and fragments compressed with it can't be read", document = DocId(docId))
     }
 
     // ---- phase 2: segments -------------------------------------------------------------------------------------
@@ -766,7 +780,7 @@ internal class Scrub(engine: ReadEngine, private val scrubbed: ScrubView, privat
 
 /**
  * What a [Scrub] reads: a [snapshot], the [version] it pins (retained; the scrub releases it), the log files the view
- * lists ([listed], oldest first) and the handles to read them. [isListedLane] tells whether the view lists a lane file,
+ * lists ([listed], oldest first), the handles to read them and the [codecs] with the dictionaries reads inflate with. [isListedLane] tells whether the view lists a lane file,
  * [isListedControl] whether a control file is still listed, which a flush ends, and [controlEnd] where the records of a
  * control file end for the view: the file's size for the writer, and the position its replay reached for a secondary,
  * which never judges bytes it hasn't replayed. A file numbered [newFilesFrom] or higher was made after the view opened.
@@ -777,6 +791,7 @@ internal class ScrubView(
     val listed: List<ManifestFile>,
     val logs: LogReaders,
     val lanes: LaneReaders,
+    val codecs: FragmentCodecs,
     val isListedLane: (Long) -> Boolean,
     val isListedControl: (Long) -> Boolean,
     val newFilesFrom: Long,

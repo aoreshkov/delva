@@ -5,6 +5,7 @@ import app.oreshkov.delva.CreationOptionsMismatchException
 import app.oreshkov.delva.internal.bits.DocIdSet
 import app.oreshkov.delva.internal.bytes.GrowableBytes
 import app.oreshkov.delva.internal.compress.DictionaryFiles
+import app.oreshkov.delva.internal.io.FileIo
 import app.oreshkov.delva.internal.io.OpenMode
 import app.oreshkov.delva.internal.io.discard
 import app.oreshkov.delva.internal.io.readFully
@@ -23,6 +24,7 @@ import app.oreshkov.delva.internal.lsm.SegmentHandle
 import app.oreshkov.delva.internal.lsm.Version
 import app.oreshkov.delva.internal.types.TypeDictionary
 import java.io.IOException
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.util.TreeMap
 
@@ -80,6 +82,10 @@ internal class RecoveryStats {
  * older lane files are sealed. Files no MANIFEST refers to are deleted, and so are log files that space reclamation
  * dropped from the MANIFEST before a crash kept it from deleting them; a delete that fails leaves the file to the next
  * open ([discard]). New files are numbered above every file found, so no file number names two files.
+ *
+ * What was replayed isn't known to be durable: after a sync that failed, a file system may keep the pages readable and
+ * count them as written, and a later sync then writes nothing. So the records after the last ones a MANIFEST says were
+ * synced are written again before they are synced ([rewrite]).
  *
  * Damaged fragment records inside replayed extents don't stop the store from opening: the fragment is skipped, its
  * document is reported in [Recovered.damagedDocIds], and reads that need it fail.
@@ -173,6 +179,7 @@ internal class Recovery(private val engine: Engine, private val dir: Path) {
 
     private fun recover(files: LogFiles, manifest: Manifest, onDisk: TreeMap<Long, ManifestFile>, handles: MutableList<SegmentHandle>): Recovered {
         val listed = manifest.files.associateBy { it.fileNo }
+        val adopted = HashSet<Long>()
         for (file in manifest.files) {
             val found = onDisk[file.fileNo]
             if (found == null || found.control != file.control || found.laneId != file.laneId) {
@@ -195,12 +202,12 @@ internal class Recovery(private val engine: Engine, private val dir: Path) {
                 io.discard(path, files.tmpDir)
             } else {
                 files.adopt(file)
+                adopted += file.fileNo
             }
         }
         val all = files.listed()
         val headers = HashMap<Long, LogFormat.Header>()
         for (file in all) {
-            if (file.fileNo > LogFiles.MAX_FILE_NO) throw CorruptionException("log file ${file.fileNo}", "file number out of range")
             val header = readHeader(files.pathOf(file.fileNo, file.control, file.laneId))
             if (header == null || header.fileNo != file.fileNo || header.control != file.control || header.laneId != file.laneId) {
                 throw CorruptionException(files.pathOf(file.fileNo, file.control, file.laneId).toString(), "invalid file header")
@@ -273,8 +280,17 @@ internal class Recovery(private val engine: Engine, private val dir: Path) {
             val sorted = laneFiles.sortedBy { it.fileNo }
             for ((i, file) in sorted.withIndex()) {
                 if (file.sealed) continue
-                val end = replay.committedEnd[file.fileNo] ?: LogFormat.HEADER_BYTES.toLong()
+                var end = replay.committedEnd[file.fileNo] ?: LogFormat.HEADER_BYTES.toLong()
+                // A file that lost its end holds damaged documents. Appending goes on where it ends now, not where a
+                // record says it did: that may be anywhere.
+                val aligned = (files.reader(file.fileNo, false, laneId).size() + LogFormat.ALIGNMENT - 1) and -LogFormat.ALIGNMENT.toLong()
+                if (end > aligned) {
+                    end = aligned
+                    replay.committedEnd[file.fileNo] = end
+                }
                 val reopened = files.reopen(file.fileNo, false, laneId, end)
+                val unsynced = if (file.fileNo in adopted) 0L else replay.unsyncedLanes[file.fileNo]
+                if (unsynced != null) rewrite(reopened.io, unsynced, end)
                 if (i == sorted.size - 1) {
                     reopened.force()
                     lanes[laneId] = LogLane(files, control = false, laneId = laneId, active = reopened)
@@ -286,7 +302,23 @@ internal class Recovery(private val engine: Engine, private val dir: Path) {
         }
 
         val control = LogLane(files, control = true, laneId = 0, active = activeControl?.let { (f, tail) -> files.reopen(f.fileNo, true, 0, tail) })
+        controlFiles.lastOrNull()?.let { last ->
+            // The files before it were sealed and synced before it was created. It may end with a SEAL too, and is then
+            // no longer appended to.
+            val file = control.active?.io ?: files.reader(last.fileNo, true, 0)
+            val unsynced = if (last.fileNo in adopted) 0L else replay.unsyncedControlFrom
+            if (unsynced >= 0) {
+                rewrite(file, unsynced, control.active?.end ?: file.size())
+                if (control.active == null) file.force(true)
+            }
+        }
         control.active?.force()
+
+        // Set before the ABORTs: one may need a new control file, whose MANIFEST records them.
+        val nextDocId = maxOf(manifest.nextDocId, replay.maxDocId + 1, 1)
+        var durableLsn = replay.lsn
+        files.info.nextDocId = { nextDocId }
+        files.info.durableLsn = { durableLsn }
 
         // Inserts that began but never ended are aborted for good.
         var lsn = replay.lsn
@@ -297,14 +329,12 @@ internal class Recovery(private val engine: Engine, private val dir: Path) {
             replay.aborted += docId
         }
         if (replay.begun.isNotEmpty()) control.force()
-        val nextDocId = maxOf(manifest.nextDocId, replay.maxDocId + 1, 1)
+        durableLsn = lsn
         val builder = persistedAborted.builder()
         for (docId in replay.aborted) builder.add(docId)
         val aborted = builder.build()
         val deleted = persistedDeleted.builder().apply { for (docId in replay.deleted) add(docId) }.build()
         stats.replayedDeletes = replay.deleted.size.toLong()
-        files.info.nextDocId = { nextDocId }
-        files.info.durableLsn = { lsn }
         files.writeManifest()
 
         val initial = Version(memtable, emptyList(), postingSegments, fragmentSegments, typeSegments, keySegments, vectorSegments, manifest.indexedUpToLsn)
@@ -329,6 +359,21 @@ internal class Recovery(private val engine: Engine, private val dir: Path) {
         )
     }
 
+    /** Writes the bytes of [file] from [from] to [to], or to its end, as they are, so that the next sync covers them. */
+    private fun rewrite(file: FileIo, from: Long, to: Long) {
+        val end = minOf(to, file.size())
+        if (from >= end) return
+        val buffer = ByteArray(minOf(REWRITE_BYTES, end - from).toInt())
+        var at = from
+        while (at < end) {
+            val n = minOf(buffer.size.toLong(), end - at).toInt()
+            file.readFully(at, buffer, 0, n)
+            file.write(at, buffer, 0, n)
+            at += n
+        }
+    }
+
+    /** The header of the log file [path], or null when the file is gone or its header isn't valid; other errors are thrown. */
     private fun readHeader(path: Path): LogFormat.Header? = try {
         io.open(path, OpenMode.READ).use { file ->
             if (file.size() < LogFormat.HEADER_BYTES) return null
@@ -336,7 +381,7 @@ internal class Recovery(private val engine: Engine, private val dir: Path) {
             file.readFully(0, bytes, 0, bytes.size)
             LogFormat.readHeader(bytes, path.toString())
         }
-    } catch (_: IOException) {
+    } catch (_: NoSuchFileException) {
         null
     }
 
@@ -405,5 +450,9 @@ internal class Recovery(private val engine: Engine, private val dir: Path) {
             if (no != null && (no.first == manifest.abortedFileNo || no.first == manifest.deletedFileNo)) continue
             io.discard(path, files.tmpDir)
         }
+    }
+
+    private companion object {
+        const val REWRITE_BYTES = 1L shl 20
     }
 }

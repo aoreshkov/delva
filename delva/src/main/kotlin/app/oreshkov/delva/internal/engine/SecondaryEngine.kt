@@ -179,7 +179,7 @@ internal class SecondaryEngine private constructor(
         val view = acquire()
         val lanes = view.listed.filter { !it.control }.mapTo(HashSet()) { it.fileNo }
         val newFilesFrom = (view.listed.maxOfOrNull { it.fileNo } ?: 0L) + 1
-        return ScrubView(view.snapshot, view.version, view.listed, files, files, { it in lanes }, { true }, newFilesFrom) { file, handle ->
+        return ScrubView(view.snapshot, view.version, view.listed, files, files, (epochs[view.version] ?: throw StoreClosedException()).generation.codecs, { it in lanes }, { true }, newFilesFrom) { file, handle ->
             when {
                 file.fileNo < view.controlFileNo -> handle.size()
                 file.fileNo == view.controlFileNo -> minOf(handle.size(), view.controlEnd)
@@ -205,7 +205,7 @@ internal class SecondaryEngine private constructor(
     }
 
     /**
-     * Brings the view up to what the store's files hold now; returns whether it changed. Up to [MAX_PASSES] passes
+     * Brings the view up to what the store's files hold now; returns whether reads see another state. Up to [MAX_PASSES] passes
      * when a newer MANIFEST appeared during one (it may list the next control file, or a file a record names), and
      * up to [MAX_ATTEMPTS] starts when the writer deleted a file before it could be opened.
      */
@@ -216,7 +216,7 @@ internal class SecondaryEngine private constructor(
         var passes = 0
         var lastChange: IOException? = null
         while (true) {
-            if (++attempts > MAX_ATTEMPTS) throw IOException("the store in $dir changed faster than it could be read", lastChange)
+            if (++attempts > MAX_ATTEMPTS) throw unread(dir, lastChange)
             val current = epoch
             val target = try {
                 val newest = newestManifest(io, dir) ?: throw StoreNotFoundException(dir)
@@ -248,9 +248,16 @@ internal class SecondaryEngine private constructor(
                 rebuild = false
                 continue
             }
-            return published !== before
+            return before == null || differs(before, published)
         }
     }
+
+    /**
+     * Whether reads see another state in [after] than in [before]. A flush, a compaction or a new log file changes the
+     * files of a view and not its LSN. A reset starts LSNs over, and drops every file numbered up to then.
+     */
+    private fun differs(before: Published, after: Published): Boolean =
+        after.snapshot.lsn != before.snapshot.lsn || (before.controlFileNo != 0L && after.listed.none { it.fileNo == before.controlFileNo })
 
     /** Makes [next] the current epoch, its version the current one, and publishes its view. */
     private fun install(next: Epoch) {
@@ -465,7 +472,7 @@ internal class SecondaryEngine private constructor(
         private var position = LogFormat.HEADER_BYTES.toLong()
         private var sealed = false
 
-        /** Set when a replay failed midway: the next refresh opens a new epoch. */
+        /** Set when a replay or [adopt] failed midway: the next refresh opens a new epoch. */
         var broken = false
 
         val controlFileNo: Long get() = controlFile?.fileNo ?: 0L
@@ -483,9 +490,13 @@ internal class SecondaryEngine private constructor(
                 newer.segments.map { it.fileNo } == manifest.segments.map { it.fileNo } &&
                 (controlFile == null || newer.files.any { it.fileNo == controlFile!!.fileNo })
 
-        /** Opens the files [newer] lists that this epoch doesn't hold yet; throws [Changed] when one is gone. */
+        /**
+         * Opens the files [newer] lists that this epoch doesn't hold yet; throws [Changed] when one is gone. When it
+         * fails, the replay doesn't know the files opened until then, so the epoch is [broken].
+         */
         fun adopt(newer: Manifest) {
             if (newer.manifestNo == manifestNo) return
+            broken = true
             val added = ArrayList<ManifestFile>()
             for (file in newer.files) {
                 if (file.fileNo in retained) continue
@@ -499,6 +510,7 @@ internal class SecondaryEngine private constructor(
             manifestNo = newer.manifestNo
             lastLsn = newer.lastLsn
             replay.raiseDurableLsn(lastLsn)
+            broken = false
         }
 
         /**
@@ -611,7 +623,7 @@ internal class SecondaryEngine private constructor(
          * Opens the store in [dir] as a secondary over [io], with the options [options] makes of its [CreationOptions],
          * and reads it. Comparisons spill through [scratchIo].
          */
-        fun open(dir: Path, io: FileSystemIo, scratchIo: FileSystemIo = JdkFileSystemIo(), options: (CreationOptions) -> EngineOptions): SecondaryEngine {
+        fun open(dir: Path, io: FileSystemIo, scratchIo: FileSystemIo = JdkFileSystemIo(ownerOnly = true), options: (CreationOptions) -> EngineOptions): SecondaryEngine {
             val readOnly = ReadOnlyFileSystemIo(io, WRITER_FILES)
             var attempts = 0
             var manifest: Manifest
@@ -620,7 +632,7 @@ internal class SecondaryEngine private constructor(
                     manifest = newestManifest(readOnly, dir) ?: throw StoreNotFoundException(dir)
                     break
                 } catch (e: Changed) {
-                    if (++attempts >= MAX_ATTEMPTS) throw IOException("the store in $dir changed faster than it could be read", e.failure)
+                    if (++attempts >= MAX_ATTEMPTS) throw unread(dir, e.failure)
                 }
             }
             val engine = SecondaryEngine(options(manifest.creationOptions()), readOnly, dir, scratchIo, io)
@@ -649,10 +661,14 @@ internal class SecondaryEngine private constructor(
                 } catch (e: UnsupportedFormatException) {
                     return StoreFormat(e.version, e.supportedVersions)
                 } catch (e: Changed) {
-                    if (++attempts >= MAX_ATTEMPTS) throw IOException("the store in $dir changed faster than it could be read", e.failure)
+                    if (++attempts >= MAX_ATTEMPTS) throw unread(dir, e.failure)
                 }
             }
         }
+
+        /** [failure] is the last of what kept each attempt from reading the store. */
+        private fun unread(dir: Path, failure: IOException?): IOException =
+            IOException("the store in $dir couldn't be read in $MAX_ATTEMPTS attempts: its files changed meanwhile, or can't be opened", failure)
 
         /** The highest MANIFEST number in [dir], read or not; null when there is none. */
         private fun highestManifestNo(io: FileSystemIo, dir: Path): Long? = io.list(dir).mapNotNull { ManifestStore.manifestNo(it) }.maxOrNull()
@@ -664,34 +680,17 @@ internal class SecondaryEngine private constructor(
          *
          * A busy writer may replace every MANIFEST the listing named before one is read, and a directory listing taken
          * while names are renamed in and deleted may name none of them; then, if the store is there (`CURRENT` exists,
-         * which reads no file), it throws [Changed].
+         * which reads no file), it throws [Changed]; with the error, when one was there and couldn't be read.
          */
         private fun newestManifest(io: FileSystemIo, dir: Path): Manifest? {
             val numbers = io.list(dir).mapNotNull { ManifestStore.manifestNo(it) }.sortedDescending()
-            var failure: CorruptionException? = null
-            for (no in numbers) {
-                val path = dir.resolve(ManifestStore.nameOf(no))
-                try {
-                    val bytes = io.open(path, OpenMode.READ).use { file ->
-                        val size = file.size()
-                        if (size > MAX_MANIFEST_BYTES) throw CorruptionException(path.toString(), "$size bytes")
-                        ByteArray(size.toInt()).also { file.readFully(0, it, 0, it.size) }
-                    }
-                    val manifest = Manifest.decode(bytes, path)
-                    if (manifest.manifestNo != no) throw CorruptionException(path.toString(), "holds MANIFEST ${manifest.manifestNo}")
-                    return manifest
-                } catch (e: CorruptionException) {
-                    failure = failure ?: e
-                } catch (_: IOException) {
-                    // Superseded and deleted since the listing: an older one may still answer, a newer one does next time.
-                }
-            }
-            if (failure != null) throw failure
+            // One superseded and deleted since the listing is passed over: an older one may still answer.
+            val failures = ManifestStore.Failures()
+            ManifestStore.firstReadable(numbers, failures) { ManifestStore.read(io, dir, it) }?.let { return it }
+            failures.damaged?.let { throw it }
             if (numbers.isEmpty() && !io.exists(dir.resolve(ManifestStore.CURRENT))) return null
-            throw Changed(IOException("every MANIFEST of $dir was replaced while it was read"))
+            throw Changed(failures.unreadable ?: IOException("every MANIFEST of $dir was replaced while it was read"))
         }
-
-        private const val MAX_MANIFEST_BYTES = 64L * 1024 * 1024
     }
 }
 

@@ -3,6 +3,7 @@ package app.oreshkov.delva.internal.log
 import app.oreshkov.delva.CorruptionException
 import app.oreshkov.delva.CreationOptions.Companion.MAX_DOCUMENT_KEY_BYTES
 import app.oreshkov.delva.VectorField
+import app.oreshkov.delva.internal.bits.DocIdSet
 import app.oreshkov.delva.internal.bytes.ByteReader
 import app.oreshkov.delva.internal.bytes.GrowableBytes
 import app.oreshkov.delva.internal.canon.Utf8
@@ -42,6 +43,13 @@ internal class Extents {
         start[count] = recordStart
         end[count] = recordEnd
         count++
+    }
+
+    /** Whether two of the extents share bytes, which the extents of one document or relocation never do. */
+    fun overlap(): Boolean {
+        if (count < 2) return false
+        val order = (0 until count).sortedWith(compareBy({ fileNo[it] }, { start[it] }))
+        return (1 until count).any { k -> fileNo[order[k - 1]] == fileNo[order[k]] && end[order[k - 1]] > start[order[k]] }
     }
 
     fun copyFrom(other: Extents) {
@@ -311,7 +319,7 @@ internal object ControlRecords {
         }
 
         fun readBegin(): Long {
-            val docId = nonNegative(reader.readLongLE(), "docId")
+            val docId = docId(reader.readLongLE())
             reader.readIntLE()
             reader.readByte()
             end()
@@ -319,7 +327,7 @@ internal object ControlRecords {
         }
 
         fun readCommit(into: CommitInfo) {
-            into.docId = nonNegative(reader.readLongLE(), "docId")
+            into.docId = docId(reader.readLongLE())
             into.flags = reader.readByte()
             if (into.flags and (COMMIT_IMPLICIT_BEGIN or COMMIT_REPLACES or COMMIT_KEYED or COMMIT_VECTOR).inv() != 0) throw CorruptionException(source, "COMMIT record with flags ${into.flags}")
             into.fragmentCount = reader.readIntLE().toLong() and 0xFFFFFFFFL
@@ -376,11 +384,13 @@ internal object ControlRecords {
                 }
                 into.add(fileNo, start, end)
             }
+            // Shared bytes would be read once for each extent that names them.
+            if (into.overlap()) throw CorruptionException(source, "overlapping extents")
         }
 
         /** Returns `docId`; the reason goes to [abortReason]. */
         fun readAbort(): Long {
-            val docId = nonNegative(reader.readLongLE(), "docId")
+            val docId = docId(reader.readLongLE())
             abortReason = reader.readShortLE()
             end()
             return docId
@@ -406,7 +416,7 @@ internal object ControlRecords {
 
         /** Reads a TYPE body into [into]. */
         fun readType(into: TypeRecord) {
-            into.docId = nonNegative(reader.readLongLE(), "docId")
+            into.docId = docId(reader.readLongLE())
             into.nodePre = nonNegative(reader.readLongLE(), "nodePre")
             into.typeId = reader.readIntLE()
             into.flags = reader.readByte()
@@ -424,7 +434,7 @@ internal object ControlRecords {
         fun readDelete(into: DeleteRecord) {
             into.flags = reader.readByte()
             if (into.flags and (DELETE_AT_INSERT or DELETE_FIRST or DELETE_CONTINUED).inv() != 0) throw CorruptionException(source, "DELETE record with flags ${into.flags}")
-            into.insertDocId = if (into.atInsert) nonNegative(reader.readLongLE(), "docId") else -1
+            into.insertDocId = if (into.atInsert) docId(reader.readLongLE()) else -1
             val count = reader.readVarInt(reader.remaining / 8)
             if (count == 0) throw CorruptionException(source, "DELETE record without documents")
             into.clear()
@@ -447,6 +457,11 @@ internal object ControlRecords {
 
         private fun end() {
             if (reader.remaining != 0) throw CorruptionException(source, "${reader.remaining} trailing bytes in a control record")
+        }
+
+        private fun docId(value: Long): Long {
+            if (value !in 0..DocIdSet.MAX_DOC_ID) throw CorruptionException(source, "docId $value")
+            return value
         }
 
         private fun nonNegative(value: Long, what: String): Long {

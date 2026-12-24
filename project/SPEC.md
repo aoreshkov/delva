@@ -719,8 +719,10 @@ the function is false.
 
 Evaluation follows RFC 9535 §2, with the values and equality of [2](#2-values-and-equality): numbers compare by
 decimal value (`1 == 1.0`), strings by code points, objects ignoring member order, arrays element by element, and
-values of different types are never equal. `<`, `<=`, `>` and `>=` order numbers by value and strings by code
-points; for anything else they're false. An object's members are visited in insertion order.
+values of different types are never equal. `<` and `>` order numbers by value and strings by code points; for anything
+else they're false. `<=` and `>=` are true when `<` or `>` is, or when the operands are equal, whatever their type:
+`null <= null` is true, and so is `<=` between two queries that select nothing. An object's members are visited in
+insertion order.
 
 In a store with normalization ([2.1](#21-strings)), the names and string literals of a query, `match` and `search`
 patterns included, are normalized before it runs.

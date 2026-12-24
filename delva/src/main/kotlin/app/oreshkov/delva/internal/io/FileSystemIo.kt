@@ -5,6 +5,7 @@ import app.oreshkov.delva.DelvaException
 import app.oreshkov.delva.StoreClosedException
 import java.io.IOException
 import java.nio.channels.ClosedChannelException
+import java.nio.file.AccessDeniedException
 import java.nio.file.Path
 
 /** How [FileSystemIo.open] opens a file. */
@@ -79,6 +80,23 @@ internal interface FileIo : AutoCloseable {
     fun size(): Long
 
     override fun close()
+}
+
+/**
+ * [FileSystemIo.createDirectories] of [dir], and makes the entries of the directories it creates durable in their
+ * parents: syncing a directory covers what is in it, not its own name. The entry of [dir] itself is synced even when it
+ * exists, since a process that died may have created it without. A parent this process may not read can't be synced, and
+ * keeps what the file system makes of it.
+ */
+internal fun FileSystemIo.createDirectoriesDurably(dir: Path) {
+    val missing = generateSequence(dir) { it.parent }.takeWhile { !exists(it) }.toList()
+    createDirectories(dir)
+    for (entry in missing.ifEmpty { listOf(dir) }.asReversed()) {
+        try {
+            (entry.parent ?: entry.toAbsolutePath().parent)?.let(::syncDirectory)
+        } catch (_: AccessDeniedException) {
+        }
+    }
 }
 
 /** Reads exactly [length] bytes at [position]; throws [java.io.EOFException] if the file ends before. */

@@ -65,6 +65,7 @@ import app.oreshkov.delva.internal.query.PathPlanner
 import app.oreshkov.delva.internal.query.PathSearch
 import app.oreshkov.delva.internal.query.QueryExecutor
 import app.oreshkov.delva.internal.query.QueryTerm
+import app.oreshkov.delva.internal.query.Requirement
 import app.oreshkov.delva.internal.query.StoredDocument
 import app.oreshkov.delva.internal.query.SplitVectorSearch
 import app.oreshkov.delva.internal.query.TopK
@@ -188,23 +189,22 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
             // Where the candidates start; the search seeks on from there.
             val maxDocId = snapshot.visibility.maxAllocatedDocId
             val from = if (descending) (if (afterDocId < 0) maxDocId else minOf(afterDocId, maxDocId)) else maxOf(afterDocId, 0)
-            val terms = HashMap<String, Candidates.TermDocs>()
             val scan = { Candidates.Scan(fragments, snapshot.visibility, from, descending) }
             val candidates = try {
-                if (requirement == null) scan() else Candidates.of(requirement, version, from, descending, terms, scan.takeIf { query.scan == ScanPolicy.ALLOW_SCAN }, options.maxRangeDocuments)
+                if (requirement == null) scan() else Candidates.of(requirement, version, from, descending, scan.takeIf { query.scan == ScanPolicy.ALLOW_SCAN }, options.maxRangeDocuments)
             } catch (e: Candidates.RangeTooWide) {
                 throw QueryRejectedException(
                     QueryRejectedException.Reason.RANGE_TOO_WIDE,
-                    "the range ${e.range.text} of ${query.path} matches more than ${options.maxRangeDocuments} documents",
+                    e.describe(query.path.toString(), options.maxRangeDocuments),
                     query.path.toString(),
                 )
             }
-            val anchorTerms = anchor?.terms?.map { t -> terms.getOrPut(Candidates.key(t.term.term)) { Candidates.TermDocs(version, t.term.term, from, descending) } }.orEmpty()
-            val anchorKeys = anchor?.terms?.mapTo(HashSet()) { Candidates.key(it.term.term) }.orEmpty()
-            val rootTermDocs = rootTerms.distinctBy { Candidates.key(it.term.term) }.map { t ->
-                val key = Candidates.key(t.term.term)
-                if (key in anchorKeys) Candidates.TermDocs(version, t.term.term, from, descending) else terms.getOrPut(key) { Candidates.TermDocs(version, t.term.term, from, descending) }
+            // Sources of their own: the candidates' may already be past a document when it is read.
+            val sourcesOf = { terms: List<Requirement.Term> ->
+                terms.distinctBy { Candidates.key(it.term.term) }.map { Candidates.TermDocs(version, it.term.term, from, descending) }
             }
+            val anchorTerms = sourcesOf(anchor?.terms.orEmpty())
+            val rootTermDocs = sourcesOf(rootTerms)
             val search = PathSearch(
                 fragments, path, candidates, query.mode, query.nested, snapshot.visibility,
                 afterDocId = afterDocId,
@@ -287,7 +287,7 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
             } catch (e: Candidates.RangeTooWide) {
                 throw QueryRejectedException(
                     QueryRejectedException.Reason.RANGE_TOO_WIDE,
-                    "the range ${e.range.text} of the document filter ${query.documentFilter} matches more than ${options.maxRangeDocuments} documents",
+                    e.describe("the document filter ${query.documentFilter}", options.maxRangeDocuments),
                     query.documentFilter.toString(),
                 )
             }
