@@ -68,6 +68,7 @@ internal class Ingest(private val engine: Engine) : FragmentSink, TermSink, Type
 
     /** Location of the last fragment record appended to the large lane. */
     private var lastLocation = -1L
+    private var fragmentsSinceRoom = 0
 
     /** Whether the current insert was promoted to a large lane. */
     var promoted: Boolean = false
@@ -86,6 +87,7 @@ internal class Ingest(private val engine: Engine) : FragmentSink, TermSink, Type
         promoted = false
         watermark = null
         lastLocation = -1
+        fragmentsSinceRoom = 0
         prepared.clear()
         this.docId = docId
         prepared.commit.docId = docId
@@ -105,6 +107,12 @@ internal class Ingest(private val engine: Engine) : FragmentSink, TermSink, Type
         commit.rootHashHigh = splitter.rootHashHigh
         commit.encodedBytes = splitter.payloadBytes
         commit.typeCount = 0
+    }
+
+    /** Drops what the last insert left, for an instance that waits for another one. */
+    fun forget() {
+        prepared.clear()
+        newRuns.clear()
     }
 
     /** Gives back the budget and the large lane. */
@@ -129,6 +137,13 @@ internal class Ingest(private val engine: Engine) : FragmentSink, TermSink, Type
             val location = engine.appendLarge(lane, record.array, 0, record.size, prepared.commit.extents)
             engine.indexes.withActive { it.fragments.add(FragmentEntry(docId, pre, kind, seq, location, recordLength, payloadOffset, length)) }
             lastLocation = location
+            // The fragments' own index entries take memory too, and a document of long strings has few postings, whose
+            // runs would otherwise be all that asks for a flush.
+            if (++fragmentsSinceRoom == FRAGMENTS_PER_ROOM_CHECK) {
+                fragmentsSinceRoom = 0
+                engine.awaitMemtableRoom()
+                engine.maybeRequestFlush()
+            }
             return
         }
         prepared.bytes += prepared.addFragment(docId, pre, kind, seq, context, payload, offset, length, engine.codecs)
@@ -199,5 +214,10 @@ internal class Ingest(private val engine: Engine) : FragmentSink, TermSink, Type
             if (atRun && lastLocation >= 0) watermark!!.advanceTo(lastLocation)
         }
         engine.maybeRequestFlush()
+    }
+
+    private companion object {
+        /** A promoted insert waits for memtable room once per this many fragments, besides at its sorter runs. */
+        const val FRAGMENTS_PER_ROOM_CHECK = 64
     }
 }

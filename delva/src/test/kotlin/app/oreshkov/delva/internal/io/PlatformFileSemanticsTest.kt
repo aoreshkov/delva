@@ -18,6 +18,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /**
  * What the engine relies on about files another process has open, checked against the JDK and file system the tests
@@ -88,6 +89,23 @@ class PlatformFileSemanticsTest {
         } finally {
             closer.join()
             reader.close()
+        }
+        assertEquals("new", target.readText())
+    }
+
+    @Test
+    fun `an interrupted replace keeps waiting, and leaves the interrupt set`() {
+        if (!io.isWindows) return
+        val target = dir.resolve("CURRENT").apply { writeText("old") }
+        val tmp = dir.resolve("CURRENT.tmp").apply { writeText("new") }
+        val reader = FileChannel.open(target, StandardOpenOption.READ)
+        val closer = thread { Thread.sleep(50); reader.close() }
+        Thread.currentThread().interrupt()
+        try {
+            io.replace(tmp, target)
+        } finally {
+            assertTrue(Thread.interrupted(), "the interrupt is still set")
+            closer.join()
         }
         assertEquals("new", target.readText())
     }

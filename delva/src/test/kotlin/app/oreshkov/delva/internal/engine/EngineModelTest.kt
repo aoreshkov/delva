@@ -62,7 +62,8 @@ class EngineModelTest {
         var keyReads = 0L
         val label = "model T=$fragmentBytes hashTerms=$hashTerms" + (if (keys) " with keys" else "") + if (flushes) " with flushes" else ""
         forAll(label, ModelGen(fragmentBytes, profiles, reopen = flushes, keys = keys).ops(), iterations = iterations, maxSize = maxSize, shrinker = ModelGen.shrinker) { ops ->
-            val seed = ops.hashCode().toLong()
+            // From the text: an enum hashes differently in each JVM, and the printed seed has to give the same options again.
+            val seed = ops.toString().hashCode().toLong()
             // Small sorter buffers give several runs per document; a zero threshold promotes every insert.
             val options = EngineOptions(
                 creation, store, sorterBytes = 4096, keyArenaBytes = 1024, smallInsertThreshold = if (seed and 1L == 0L) 0 else 1L shl 22, keySeed = seed, log = if (flushes) RECLAIM_LOG else TestEngines.LOG,

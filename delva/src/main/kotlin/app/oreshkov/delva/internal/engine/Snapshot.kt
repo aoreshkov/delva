@@ -71,6 +71,20 @@ internal class DocIdRegistry(nextDocId: Long, lsn: Long, aborted: DocIdSet, dele
         publishLocked(lsn)
     }
 
+    /**
+     * The largest docId allocated before now that [snapshot] doesn't show and that may still commit, or -1 for none.
+     * [Visibility.inFlightCeiling] only knows the inserts in flight when a batch last published a snapshot, and an
+     * insert that started since then publishes nothing until it ends.
+     */
+    fun inFlightCeiling(snapshot: Snapshot): Long = synchronized(lock) {
+        val live = if (inFlight.isEmpty()) -1L else inFlight.last()
+        val current = published.get()
+        if (current === snapshot) return live
+        // Published since the snapshot was taken: the inserts that ended meanwhile aren't known one by one.
+        val since = current.visibility.maxAllocatedDocId
+        maxOf(live, snapshot.visibility.inFlightCeiling, if (since > snapshot.visibility.maxAllocatedDocId) since else -1L)
+    }
+
     private fun publishLocked(lsn: Long) {
         val ids = LongArray(inFlight.size)
         var i = 0

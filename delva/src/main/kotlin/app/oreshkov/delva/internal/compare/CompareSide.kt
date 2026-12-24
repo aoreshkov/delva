@@ -107,6 +107,34 @@ internal class CompareSide(
         return (if (pool.isEmpty()) ValueTree() else pool.removeAt(pool.size - 1)).also { it.refs = 1 }
     }
 
+    // Split objects being merged, outermost first, whose cursors share the budget for part indexes.
+    private val merging = ArrayList<SplitObjectCursor>()
+    private var partBytes = 0L
+
+    fun merging(cursor: SplitObjectCursor) {
+        merging += cursor
+    }
+
+    fun merged(cursor: SplitObjectCursor) {
+        merging -= cursor
+    }
+
+    /**
+     * Counts [bytes] more of part indexes, just built by [cursor], and drops others until all of them fit
+     * [partCacheBytes]: an enclosing object's first, which are needed again only when the inner one is done.
+     */
+    fun cached(bytes: Long, cursor: SplitObjectCursor) {
+        partBytes += bytes
+        for (c in merging) {
+            if (partBytes <= partCacheBytes) return
+            c.evict(keepNewest = c === cursor) { partBytes > partCacheBytes }
+        }
+    }
+
+    fun uncached(bytes: Long) {
+        partBytes -= bytes
+    }
+
     fun retain(tree: ValueTree) {
         tree.refs++
     }
@@ -506,28 +534,36 @@ internal class SplitArrayCursor(private val side: CompareSide, private val info:
 
 /**
  * The members of a split object in key order: a k-way merge over its PARTs, each sorted by its `sortPerm`. The
- * merge keeps each part's position and current key; the per-part indexes (shallow, detached [ValueTree]s) live in an
- * LRU bounded by [CompareSide.partCacheBytes] and are rebuilt from their fragment when needed again. A member's value
+ * merge keeps each part's position and the start of its current key, whose rest is looked up when two keys start alike;
+ * the per-part indexes (shallow, detached [ValueTree]s) live in an LRU that shares [CompareSide.partCacheBytes] with
+ * the side's other open split objects, and are rebuilt from their fragment when needed again. A member's value
  * is decoded from its PART when it's compared. Two parts holding one key are corruption.
  */
 internal class SplitObjectCursor(private val side: CompareSide, private val info: SplitInfo) : ChildCursor {
     private val parts = info.partCount
     private val positions = IntArray(parts)
+
+    /** Each part's current key, up to [KEY_PREFIX_BYTES] of it. */
     private val keys = arrayOfNulls<ByteArray>(parts)
     private val keyLengths = IntArray(parts)
     private val heap = IntArray(parts)
     private var heapSize = 0
     private val cache = LinkedHashMap<Int, ValueTree>(16, 0.75f, true)
-    private var cachedBytes = 0L
+
+    /** The smallest part's key, whole. */
+    private var head = ByteArray(64)
     private var last = ByteArray(64)
     private var lastLength = 0
+    private var other = ByteArray(0)
 
     init {
+        side.merging(this)
         try {
             for (p in 0 until parts) {
                 loadKey(p)
                 push(p)
             }
+            loadHead()
         } catch (t: Throwable) {
             close()
             throw t
@@ -535,7 +571,7 @@ internal class SplitObjectCursor(private val side: CompareSide, private val info
     }
 
     override val valid: Boolean get() = heapSize > 0
-    override val keyBytes: ByteArray get() = keys[heap[0]]!!
+    override val keyBytes: ByteArray get() = head
     override val keyOffset: Int get() = 0
     override val keyLength: Int get() = keyLengths[heap[0]]
 
@@ -544,30 +580,50 @@ internal class SplitObjectCursor(private val side: CompareSide, private val info
         side.stats.partIndexesBuilt.increment()
         val tree = side.partTree(info, part, shallow = true)
         tree.detach()
-        val bytes = tree.retainedBytes
         cache[part] = tree
-        cachedBytes += bytes
-        val iterator = cache.entries.iterator()
-        while (cachedBytes > side.partCacheBytes && cache.size > 1) {
-            val eldest = iterator.next()
-            if (eldest.key == part) continue
-            cachedBytes -= eldest.value.retainedBytes
-            side.release(eldest.value)
-            iterator.remove()
-        }
+        side.cached(tree.retainedBytes, this)
         return tree
+    }
+
+    /** Drops the least recently used indexes while [tooMany], but not the last one with [keepNewest]. */
+    fun evict(keepNewest: Boolean, tooMany: () -> Boolean) {
+        val iterator = cache.values.iterator()
+        while (cache.size > (if (keepNewest) 1 else 0) && tooMany()) {
+            val eldest = iterator.next()
+            iterator.remove()
+            side.uncached(eldest.retainedBytes)
+            side.release(eldest)
+        }
+    }
+
+    /** Copies the current key of [part] into [into], or into a larger array when it doesn't fit; returns the array. */
+    private fun wholeKey(part: Int, into: ByteArray): ByteArray {
+        val length = keyLengths[part]
+        val out = if (into.size < length) ByteArray(length) else into
+        if (length <= KEY_PREFIX_BYTES) {
+            System.arraycopy(keys[part]!!, 0, out, 0, length)
+        } else {
+            val tree = index(part)
+            System.arraycopy(tree.keyBytes(), tree.keyOffset(tree.child(0, positions[part])), out, 0, length)
+        }
+        return out
+    }
+
+    private fun loadHead() {
+        if (heapSize > 0) head = wholeKey(heap[0], head)
     }
 
     private fun loadKey(part: Int) {
         val tree = index(part)
         val child = tree.child(0, positions[part])
         val length = tree.keyLength(child)
+        val kept = minOf(length, KEY_PREFIX_BYTES)
         var key = keys[part]
-        if (key == null || key.size < length) {
-            key = ByteArray(maxOf(length, 16))
+        if (key == null || key.size < kept) {
+            key = ByteArray(maxOf(kept, 16))
             keys[part] = key
         }
-        System.arraycopy(tree.keyBytes(), tree.keyOffset(child), key, 0, length)
+        System.arraycopy(tree.keyBytes(), tree.keyOffset(child), key, 0, kept)
         keyLengths[part] = length
     }
 
@@ -586,29 +642,46 @@ internal class SplitObjectCursor(private val side: CompareSide, private val info
     override fun next() {
         val part = heap[0]
         lastLength = keyLengths[part]
-        if (last.size < lastLength) last = ByteArray(lastLength)
-        System.arraycopy(keys[part]!!, 0, last, 0, lastLength)
+        val previous = head
+        head = last
+        last = previous
         if (++positions[part] == info.memberCounts[part].toInt()) {
             heap[0] = heap[--heapSize]
         } else {
             loadKey(part)
         }
         if (heapSize > 0) siftDown(0)
-        if (heapSize > 0 && Arrays.equals(keys[heap[0]]!!, 0, keyLengths[heap[0]], last, 0, lastLength)) {
+        loadHead()
+        if (heapSize > 0 && Arrays.equals(head, 0, keyLengths[heap[0]], last, 0, lastLength)) {
             throw CorruptionException("fragment (${side.docId}, ${info.pre}, HEADER)", "two parts of the split object hold one key")
         }
     }
 
     override fun close() {
-        for (tree in cache.values) side.release(tree)
-        cache.clear()
-        cachedBytes = 0
+        evict(keepNewest = false) { true }
+        side.merged(this)
         heapSize = 0
     }
 
     private fun less(a: Int, b: Int): Boolean {
-        val c = Arrays.compareUnsigned(keys[a]!!, 0, keyLengths[a], keys[b]!!, 0, keyLengths[b])
+        val la = keyLengths[a]
+        val lb = keyLengths[b]
+        var c = Arrays.compareUnsigned(keys[a]!!, 0, minOf(la, KEY_PREFIX_BYTES), keys[b]!!, 0, minOf(lb, KEY_PREFIX_BYTES))
+        if (c == 0 && (la <= KEY_PREFIX_BYTES || lb <= KEY_PREFIX_BYTES)) {
+            c = la.compareTo(lb)
+        } else if (c == 0) {
+            // Both go on past what is kept. Reading one part's index may drop the other's, so its key is copied first.
+            other = wholeKey(a, other)
+            val tree = index(b)
+            val at = tree.keyOffset(tree.child(0, positions[b]))
+            c = Arrays.compareUnsigned(other, 0, la, tree.keyBytes(), at, at + lb)
+        }
         return if (c != 0) c < 0 else a < b
+    }
+
+    private companion object {
+        /** A split object can have as many parts as a document has fragments, and each keeps this much of a key. */
+        const val KEY_PREFIX_BYTES = 256
     }
 
     private fun push(part: Int) {

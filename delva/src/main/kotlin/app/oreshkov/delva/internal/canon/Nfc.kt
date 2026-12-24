@@ -164,7 +164,7 @@ internal object Nfc {
 
     /**
      * Whether the code point at [index] can begin a normalization boundary: it is not a combining mark, and not a
-     * Hangul jamo that composes onto a preceding jamo or syllable.
+     * Hangul jamo or a vowel sign that composes onto a preceding one.
      */
     fun safeStarterAt(bytes: ByteArray, index: Int, end: Int): Boolean = isSafeStarter(codePointAt(bytes, index, end))
 
@@ -172,7 +172,7 @@ internal object Nfc {
         if (cp < 0x300) return true // no mark and no jamo below U+0300, which covers ASCII and Latin-1
         return when (Character.getType(cp).toByte()) {
             Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK -> false
-            else -> !isComposingJamo(cp)
+            else -> !isComposingJamo(cp) && !isComposingVowelSign(cp)
         }
     }
 
@@ -180,6 +180,12 @@ internal object Nfc {
     private fun isComposingJamo(cp: Int): Boolean =
         cp in 0x1160..0x11FF || // Hangul Jamo: V and T
             cp in 0xD7B0..0xD7FF // Hangul Jamo Extended-B: V and T
+
+    /**
+     * Kirat Rai vowel signs that compose onto a preceding one, or whose decomposition starts with one that does. They are
+     * letters, not marks, and the only composing code points besides jamo that are.
+     */
+    private fun isComposingVowelSign(cp: Int): Boolean = cp == 0x16D67 || cp == 0x16D68
 
     /** Decodes the code point starting at [index] of validated UTF-8; a truncated tail decodes to its lead byte. */
     private fun codePointAt(bytes: ByteArray, index: Int, end: Int): Int {

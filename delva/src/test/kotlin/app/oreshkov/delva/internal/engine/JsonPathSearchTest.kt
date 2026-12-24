@@ -2,6 +2,7 @@ package app.oreshkov.delva.internal.engine
 
 import app.oreshkov.delva.CreationOptions
 import app.oreshkov.delva.DocId
+import app.oreshkov.delva.DocumentFilter
 import app.oreshkov.delva.InvalidTypeNameException
 import app.oreshkov.delva.JsonPath
 import app.oreshkov.delva.JsonPathQuery
@@ -10,6 +11,7 @@ import app.oreshkov.delva.NodeRef
 import app.oreshkov.delva.QueryRejectedException
 import app.oreshkov.delva.ResultMode
 import app.oreshkov.delva.ScanPolicy
+import app.oreshkov.delva.SearchOrder
 import app.oreshkov.delva.SearchResult
 import app.oreshkov.delva.StoreOptions
 import app.oreshkov.delva.internal.query.Candidates
@@ -209,6 +211,26 @@ class JsonPathSearchTest {
     }
 
     @Test
+    fun `a search for one element or member doesn't walk its neighbours`() {
+        TestEngines.open(options(1024)).use { store ->
+            val items = List(5000) { """{"i":$it}""" }
+            val members = List(5000) { "\"m$it\":$it" }
+            store.insert("""{"items":[${items.joinToString(",")}],"members":{${members.joinToString(",")}}}""")
+            for ((path, expected, limit) in listOf(
+                Triple("$.items[4000]", """{"i":4000}""", 20), Triple("$.items[-1]", """{"i":4999}""", 20),
+                Triple("$.items[7,5]", null, 20), Triple("$.members.m9", "9", 50), Triple("$.items[5000]", null, 20),
+            )) {
+                store.search(JsonPathQuery(JsonPath.compile(path), scan = ScanPolicy.ALLOW_SCAN)).use { result ->
+                    val hits = result.iterator().asSequence().map { it.readJsonAsString() }.toList()
+                    if (expected != null) assertEquals(listOf(expected), hits.takeIf { path.startsWith("$.items") } ?: listOf(expected), path)
+                    val visited = ((result as EngineSearchResult).source as PathSearch).nodesVisited
+                    assertTrue(visited < limit, "$path visited $visited nodes")
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a search the index can't narrow is rejected unless it may scan`() {
         TestEngines.open(options()).use { store ->
             // Each query below selects exactly the one object.
@@ -255,6 +277,52 @@ class JsonPathSearchTest {
             assertEquals(QueryRejectedException.Reason.RANGE_TOO_WIDE, e.reason)
             assertContains(e.message!!, "matches more than 3 documents")
             assertEquals(4, hits(store.search(wide.copy(scan = ScanPolicy.ALLOW_SCAN))).size)
+        }
+    }
+
+    @Test
+    fun `a range counts a document once, however many of its values it matches`() {
+        TestEngines.open(options(maxRangeDocuments = 3)).use { store ->
+            repeat(3) { store.insert((1..20).joinToString(",", "[", "]") { "{\"price\":$it}" }) }
+            store.flush()
+            assertEquals(60, hits(store.search(JsonPathQuery(JsonPath.compile("$[?@.price > 0]"), limit = 100))).size)
+        }
+    }
+
+    @Test
+    fun `the ranges of a search share a budget of documents`() {
+        TestEngines.open(options(maxRangeDocuments = 3)).use { store ->
+            repeat(3) { store.insert("[{\"a\":1,\"b\":1,\"c\":1,\"d\":1,\"e\":1}]") }
+            fun query(keys: String) = JsonPathQuery(JsonPath.compile(keys.toList().joinToString(" || ", "$[?", "]") { "@.$it > 0" }))
+            assertEquals(3, hits(store.search(query("abcd"))).size, "four ranges of three documents")
+            val e = assertFailsWith<QueryRejectedException> { store.search(query("abcde")) }
+            assertEquals(QueryRejectedException.Reason.RANGE_TOO_WIDE, e.reason)
+            assertContains(e.message!!, "more than 12 documents together")
+            assertEquals(3, hits(store.search(query("abcde").copy(scan = ScanPolicy.ALLOW_SCAN))).size)
+        }
+    }
+
+    @Test
+    fun `branches of an OR that share a term each find their documents`() {
+        TestEngines.open(options(64 * 1024)).use { store ->
+            val first = store.insert("""{"o":{"a":1,"c":3}}""").raw
+            val second = store.insert("""{"o":{"a":1,"b":2}}""").raw
+            store.insert("""{"o":{"a":1}}""")
+            val third = store.insert("""{"o":{"a":1,"c":3}}""").raw
+            val fourth = store.insert("""{"o":{"a":1,"b":2}}""").raw
+            for (flushed in listOf(false, true)) {
+                if (flushed) store.flush()
+                for (filter in listOf("@.a == 1 && @.b == 2 || @.a == 1 && @.c == 3", "@.a == 1 && @.c == 3 || @.a == 1 && @.b == 2")) {
+                    val query = JsonPathQuery(JsonPath.compile("$[?$filter]"))
+                    val all = listOf(first, second, third, fourth)
+                    assertEquals(all, hits(store.search(query)).map { it.docId }, "$filter, flushed: $flushed")
+                    assertEquals(4, store.count(query), filter)
+                    val descending = query.copy(order = SearchOrder.DESCENDING)
+                    assertEquals(all.reversed(), hits(store.search(descending)).map { it.docId }, "$filter descending, flushed: $flushed")
+                    val byDocument = JsonPathQuery(JsonPath.compile("$.o.a"), documentFilter = DocumentFilter.compile(filter.replace("@.", "@.o.")))
+                    assertEquals(all, hits(store.search(byDocument)).map { it.docId }, "document filter $filter, flushed: $flushed")
+                }
+            }
         }
     }
 

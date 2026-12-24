@@ -407,6 +407,86 @@ class SecondaryEngineTest {
         }
     }
 
+    @Test
+    fun `a refresh that finds only new files, and nothing new in them, says so`() {
+        val fs = SimulatedFileSystemIo()
+        val options = options()
+        val random = Random(14)
+        Engine.open(dir, options, fs).use { writer ->
+            repeat(4) { writer.insert(doc(random, it)) }
+            writer.flush()
+            repeat(4) { writer.insert(doc(random, 4 + it)) }
+            secondary(fs, options).use { secondary ->
+                writer.flush()
+                assertFalse(secondary.refresh(), "a flush")
+                assertTrue(writer.compact() > 0)
+                assertFalse(secondary.refresh(), "a compaction")
+                assertEquals(writer.documents(), secondary.documents())
+                writer.insert(doc(random, 8))
+                assertTrue(secondary.refresh())
+                assertFalse(secondary.refresh())
+            }
+        }
+    }
+
+    @Test
+    fun `a refresh that fails on one of several new files leaves the next one a whole view`() {
+        // One insert that fills several files: its COMMIT comes after the MANIFESTs that list them, so one that names a
+        // file the secondary doesn't know would be taken for unfinished.
+        for (failAt in generateSequence(1) { it + 1 }) {
+            val random = Random(failAt)
+            val fs = SimulatedFileSystemIo()
+            var failed = false
+            val options = options(log = SecondaryFixtures.SMALL_LOG)
+            Engine.open(dir, options, fs).use { writer ->
+                writer.insert(doc(random, 0))
+                var remaining = -1
+                val failing = object : FileSystemIo by fs.process() {
+                    private val process = fs.process()
+
+                    override fun open(path: Path, mode: OpenMode): FileIo {
+                        val directory = path.parent.fileName.toString()
+                        if ((directory == LogFiles.DATA_DIR || directory == LogFiles.CONTROL_DIR) && remaining > 0 && --remaining == 0) {
+                            failed = true
+                            throw IOException("Too many open files")
+                        }
+                        return process.open(path, mode)
+                    }
+                }
+                SecondaryEngine.open(dir, failing, SimulatedFileSystemIo()) { creation -> EngineOptions(creation, options.store) }.use { secondary ->
+                    writer.insert("""{"all":true,"items":[${(1..4000).joinToString(",") { random.nextLong().toString() }}]}""")
+                    remaining = failAt
+                    try {
+                        secondary.refresh()
+                    } catch (e: IOException) {
+                        assertEquals("Too many open files", generateSequence<Throwable>(e) { it.cause }.last().message)
+                    }
+                    remaining = -1
+                    secondary.refresh()
+                    assertEquals(writer.documents(), secondary.documents(), "failed at file $failAt")
+                    assertTrue(secondary.verify().intact)
+                }
+            }
+            if (!failed) {
+                assertTrue(failAt > 4, "the insert filled ${failAt - 1} files")
+                break
+            }
+        }
+    }
+
+    @Test
+    fun `an error reading every MANIFEST reaches the caller, not a missing store`() {
+        val fs = SimulatedFileSystemIo()
+        Engine.open(dir, options(), fs).use { it.insert(doc(Random(1), 0)) }
+        val process = fs.process()
+        val failing = object : FileSystemIo by process {
+            override fun open(path: Path, mode: OpenMode): FileIo =
+                if (path.fileName.toString().startsWith("MANIFEST")) throw IOException("Permission denied") else process.open(path, mode)
+        }
+        val e = assertFailsWith<IOException> { SecondaryEngine.open(dir, failing, SimulatedFileSystemIo()) { creation -> EngineOptions(creation) } }
+        assertEquals("Permission denied", e.cause?.message)
+    }
+
     /** A long-lived secondary keeps open only the segments of the epochs still read, not every segment it ever saw. */
     @Test
     fun `a secondary following flushes and compactions keeps only the segments it reads open`() {

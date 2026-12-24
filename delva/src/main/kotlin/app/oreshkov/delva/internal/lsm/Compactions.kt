@@ -1,5 +1,6 @@
 package app.oreshkov.delva.internal.lsm
 
+import app.oreshkov.delva.CorruptionException
 import app.oreshkov.delva.internal.bits.DocIdSet
 import app.oreshkov.delva.internal.bytes.GrowableBytes
 import app.oreshkov.delva.internal.io.FileIo
@@ -72,6 +73,7 @@ internal class PostingMerge(
         for (i in cursors.indices) if (cursors[i].first()) heap.push(i)
         val same = IntArray(cursors.size)
         var terms = 0L
+        var previous: ByteArray? = null
         var minDocId = Long.MAX_VALUE
         var maxDocId = -1L
         while (heap.size > 0) {
@@ -81,6 +83,8 @@ internal class PostingMerge(
             same[n++] = heap.pop()
             while (heap.size > 0 && heap.peekEquals(same[0])) same[n++] = heap.pop()
             val term = cursors[same[0]].key.toByteArray()
+            if (previous != null && Arrays.compareUnsigned(previous, term) >= 0) throw CorruptionException(inputs[same[0]].source, "posting term before the one it follows")
+            previous = term
             val sources = Array<TermSource>(n) { SegmentTermSource.at(cursors[same[it]]).also { s -> postingsRead += s.postingCount } }
             if (mergeTerm(TermSources(sources))) {
                 header.clear()

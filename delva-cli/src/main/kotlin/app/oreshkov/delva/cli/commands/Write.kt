@@ -147,21 +147,23 @@ private class Inserter(
     }
 
     private fun insertBatch(batch: List<InputSource>) {
-        val opened = mutableListOf<Pair<InputSource, InputStream>>()
+        val opened = mutableListOf<Pair<InputSource, ReportedStream>>()
         try {
             for (source in batch) {
                 try {
-                    opened += source to source.open(context.io)
+                    opened += source to ReportedStream(source.open(context.io))
                 } catch (e: IOException) {
-                    unreadable++
-                    val reason = if (e is NoSuchFileException) "no such file" else (e.message ?: e::class.simpleName!!)
-                    report(source, "error", reason) { "${source.name}: $reason" }
+                    unreadable(source, e)
                 }
             }
             val onExistingKey = if (upsert) KeyConflict.REPLACE else KeyConflict.FAIL
             val outcomes = store.insertAll(opened.map { InsertSource(it.second, types, replaces, onExistingKey) })
             for ((index, outcome) in outcomes.withIndex()) {
-                val source = opened[index].first
+                val (source, stream) = opened[index]
+                stream.failure?.let {
+                    unreadable(source, it)
+                    continue
+                }
                 when (outcome) {
                     is InsertOutcome.Inserted -> inserted(source, outcome.docId)
                     is InsertOutcome.Rejected -> {
@@ -188,6 +190,12 @@ private class Inserter(
         }
     }
 
+    private fun unreadable(source: InputSource, e: IOException) {
+        unreadable++
+        val reason = if (e is NoSuchFileException) "no such file" else (e.message ?: e::class.simpleName!!)
+        report(source, "error", reason) { "${source.name}: $reason" }
+    }
+
     private fun inserted(source: InputSource, doc: DocId) {
         val lines = lines
         if (lines == null) {
@@ -205,6 +213,38 @@ private class Inserter(
     private companion object {
         const val BATCH_FILES = 64
     }
+}
+
+/**
+ * [input], which ends in a byte no JSON text may hold when reading it fails, with what went wrong in [failure]. An
+ * exception would end the insert of the whole batch, and leave open which of its documents are stored; this rejects the
+ * one document, whatever was read of it, and the others go in.
+ */
+private class ReportedStream(private val input: InputStream) : InputStream() {
+    var failure: IOException? = null
+        private set
+
+    private var ended = false
+
+    override fun read(): Int {
+        val one = ByteArray(1)
+        return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xFF
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (ended) return -1
+        if (len == 0) return 0
+        return try {
+            input.read(b, off, len)
+        } catch (e: IOException) {
+            failure = e
+            ended = true
+            b[off] = 0
+            1
+        }
+    }
+
+    override fun close() = input.close()
 }
 
 /**

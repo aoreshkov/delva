@@ -100,6 +100,7 @@ internal class Splitter(
     private var fHeaderSeq = IntArray(16)
     private var fDirectory = arrayOfNulls<LongArray>(16)
     private var fDirectoryCount = IntArray(16)
+    private var directoryBytes = 0L
 
     /** Payload bytes of fragments already written for the container's subtree. */
     private var fFlushed = LongArray(16)
@@ -108,6 +109,10 @@ internal class Splitter(
 
     /** Length of the key the container is a member value of, or 0. */
     private var fOwnerKeyLength = IntArray(16)
+
+    /** For an array: the length of the key its elements are indexed under when repeating it is limited, or 0. */
+    private var fRepeatedKeyBytes = IntArray(16)
+    private var repeatedKeyBytes = 0L
 
     /** Path hash of the container (SPEC.md §16). */
     private var fPath = IntArray(16)
@@ -171,7 +176,8 @@ internal class Splitter(
 
     /** Heap the splitter keeps for reuse: pending and output buffers, sorter and duplicate-key tables. */
     val retainedBytes: Long
-        get() = pending.capacity.toLong() + out.capacity + stringBuffer.capacity + sorter.retainedBytes + keys.retainedBytes + 4L * vectorValues.size
+        get() = pending.capacity.toLong() + out.capacity + stringBuffer.capacity + sorter.retainedBytes + keys.retainedBytes +
+            4L * vectorValues.size + directoryBytes
 
     /** Largest pending buffer size reached. */
     var peakPendingBytes: Int = 0
@@ -231,6 +237,7 @@ internal class Splitter(
         rootDone = false
         keyBuffer.clear()
         capturingKey = false
+        repeatedKeyBytes = 0
         keyFound = false
         typePaths.vector?.let { if (vectorValues.size != it.dimensions) vectorValues = FloatArray(it.dimensions) }
         vectorFrame = -1
@@ -284,7 +291,10 @@ internal class Splitter(
         if (depth > 0) {
             val f = depth - 1
             fMemberPre[f] = pre
-            if (!fObject[f]) fMemberStart[f] = pending.size
+            if (!fObject[f]) {
+                fMemberStart[f] = pending.size
+                if (fRepeatedKeyBytes[f] > 0) repeatKey(fRepeatedKeyBytes[f], byteOffset)
+            }
             val parentNode = fTypeNode[f]
             if (parentNode != TypePaths.NONE) {
                 node = if (fObject[f]) {
@@ -313,11 +323,24 @@ internal class Splitter(
                 if (token != JsonToken.STRING) {
                     throw DocumentRejectedException(RejectReason.KEY_MISSING, byteOffset, jsonPath = paths.keyPath, detail = "the value at the document key path isn't a string")
                 }
+                // A second value here repeats a key, which rejects the document: capture it afresh until that shows.
+                keyBuffer.clear()
                 capturingKey = true
             }
             if (node == paths.vectorNode) beginVector(token, byteOffset)
         }
         return pre
+    }
+
+    /** Counts a long key of [length] bytes written once more, for the term of an element of the array it holds. */
+    private fun repeatKey(length: Int, byteOffset: Long) {
+        repeatedKeyBytes += length
+        if (repeatedKeyBytes > SplitOptions.MAX_REPEATED_KEY_BYTES) {
+            throw DocumentRejectedException(
+                RejectReason.LIMIT_EXCEEDED, byteOffset,
+                detail = "arrays under keys longer than ${SplitOptions.MAX_FREELY_REPEATED_KEY_BYTES} bytes repeat them for more than ${SplitOptions.MAX_REPEATED_KEY_BYTES} bytes of index",
+            )
+        }
     }
 
     // ---- the vector ------------------------------------------------------------------------------------------------
@@ -542,6 +565,7 @@ internal class Splitter(
         fFlushed[f] = 0
         fTypeNode[f] = valueTypeNode
         fOwnerKeyLength[f] = if (f > 0 && fObject[f - 1]) PendingFormat.varint(pending.array, fMemberStart[f - 1]).toInt() else 0
+        fRepeatedKeyBytes[f] = if (indexing && !isObject && fOwnerKeyLength[f] > SplitOptions.MAX_FREELY_REPEATED_KEY_BYTES && indexesOwnerKey(f)) fOwnerKeyLength[f] else 0
         fPath[f] = when {
             f == 0 -> PathHash.ROOT
             fObject[f - 1] -> fMemberStart[f - 1].let { keyAt -> PathHash.member(fPath[f - 1], pending.array, PendingFormat.varintEnd(pending.array, keyAt), PendingFormat.varint(pending.array, keyAt).toInt()) }
@@ -555,6 +579,10 @@ internal class Splitter(
             hash.beginArray(fHash, slot)
         }
     }
+
+    /** Whether the key that the container of frame [f] is a member value of is indexed. */
+    private fun indexesOwnerKey(f: Int): Boolean =
+        !options.indexPolicy.limitsKeys || options.indexPolicy.indexesKey(pending.array, PendingFormat.varintEnd(pending.array, fMemberStart[f - 1]), fOwnerKeyLength[f])
 
     private fun closeContainer(byteOffset: Long) {
         val c = --depth
@@ -698,8 +726,17 @@ internal class Splitter(
     private fun addDirectoryEntry(f: Int, firstPre: Long, firstIndex: Long, memberCount: Long) {
         val perRecord = options.directoryEntriesPerRecord
         if (fDirectoryCount[f] == perRecord) writeDirectoryRecord(f)
-        val directory = fDirectory[f] ?: LongArray(3 * perRecord).also { fDirectory[f] = it }
         val n = fDirectoryCount[f]++
+        var directory = fDirectory[f]
+        if (directory == null || directory.size < 3 * (n + 1)) {
+            // Grown as needed: most split containers have a few parts, and a full record's room is close to T bytes.
+            val entries = if (directory == null) FIRST_DIRECTORY_ENTRIES else 2 * n
+            val grown = LongArray(3 * minOf(entries, perRecord))
+            if (directory != null) System.arraycopy(directory, 0, grown, 0, directory.size)
+            directoryBytes += 8L * (grown.size - (directory?.size ?: 0))
+            fDirectory[f] = grown
+            directory = grown
+        }
         directory[3 * n] = firstPre
         directory[3 * n + 1] = firstIndex
         directory[3 * n + 2] = memberCount
@@ -790,6 +827,12 @@ internal class Splitter(
         fHash = fHash.copyOf(n * CanonicalHash.FRAME_SLOTS)
         fTypeNode = fTypeNode.copyOf(n)
         fOwnerKeyLength = fOwnerKeyLength.copyOf(n)
+        fRepeatedKeyBytes = fRepeatedKeyBytes.copyOf(n)
         fPath = fPath.copyOf(n)
+    }
+
+    private companion object {
+        /** Entries a part directory first has room for. */
+        const val FIRST_DIRECTORY_ENTRIES = 16
     }
 }

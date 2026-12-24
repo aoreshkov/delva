@@ -10,6 +10,7 @@ import app.oreshkov.delva.internal.io.readFully
 import app.oreshkov.delva.internal.log.CommitInfo
 import app.oreshkov.delva.internal.log.ControlRecords
 import app.oreshkov.delva.internal.log.DeleteRecord
+import app.oreshkov.delva.internal.log.Extents
 import app.oreshkov.delva.internal.log.FragmentRecords
 import app.oreshkov.delva.internal.log.FragmentView
 import app.oreshkov.delva.internal.log.LogFormat
@@ -120,6 +121,16 @@ internal class Replay(
     val committedEnd = HashMap<Long, Long>().apply { for (f in manifest.files) if (!f.control && f.committedEnd > 0) put(f.fileNo, f.committedEnd) }
     val usage = LaneUsage()
 
+    /**
+     * Where, in each lane file, the extents begin that COMMIT and RELOCATE records above the MANIFEST's `lastLsn` name:
+     * bytes no MANIFEST says were synced.
+     */
+    val unsyncedLanes = HashMap<Long, Long>()
+
+    /** Where such records begin in the control file scanned last, its SEAL among them; -1 when it holds none. */
+    var unsyncedControlFrom = -1L
+        private set
+
     private val reader = RecordReader(LogFormat.MAX_CONTROL_BODY_BYTES)
     private val laneReader = RecordReader(options.split.maxRecordBytes)
     private val body = ControlRecords.Body("control log")
@@ -162,12 +173,14 @@ internal class Replay(
             if (createdLsn != lsn + 1) throw CorruptionException(path.toString(), "starts at LSN $createdLsn, expected ${lsn + 1}")
         }
         reader.open(handle, from, handle.size())
+        unsyncedControlFrom = -1
         while (true) {
             val at = reader.position
             when (reader.next()) {
                 RecordReader.RECORD -> {
                     stats.controlRecordsScanned++
                     if (reader.type == RecordType.SEAL) {
+                        if (unsyncedControlFrom < 0) unsyncedControlFrom = at
                         body.open(reader.bytes, reader.bodyOffset, reader.bodyLength, RecordType.SEAL)
                         if (body.readSeal() != file.fileNo) throw CorruptionException("$path@$at", "SEAL of another file")
                         if (reader.next() == RecordReader.RECORD || reader.hasValidRecordFrom(reader.position)) {
@@ -179,6 +192,7 @@ internal class Replay(
                         // A COMMIT whose fragments aren't there: an unsynced tail that lost them, or (following) not written yet.
                         return at
                     }
+                    if (unsyncedControlFrom < 0 && lsn > durableLsn) unsyncedControlFrom = at
                 }
                 else -> {
                     if (!last) throw CorruptionException("$path@$at", "control file ends without SEAL")
@@ -193,6 +207,7 @@ internal class Replay(
                         }
                         next = reader.position
                     }
+                    if (reader.gaveUp) throw CorruptionException("$path@$at", "damaged record before bytes that look like records and aren't")
                     return at
                 }
             }
@@ -514,6 +529,7 @@ internal class Replay(
         stats.replayedRelocations++
         val extents = relocate.extents
         usage.used(extents, lsn)
+        noteUnsynced(extents)
         var count = 0L
         var damage = false
         for (e in 0 until extents.count) {
@@ -577,17 +593,22 @@ internal class Replay(
         }
     }
 
+    private fun noteUnsynced(extents: Extents) {
+        if (lsn <= durableLsn) return
+        for (e in 0 until extents.count) unsyncedLanes.merge(extents.fileNo(e), extents.start(e), ::minOf)
+    }
+
     /** Indexes the committed document's extents, from its watermark when a flush already holds a prefix. */
     private fun replayCommit(location: String, mark: ManifestWatermark?) {
         val docId = commit.docId
         stats.replayedCommits++
         usage.used(commit.extents, lsn)
+        noteUnsynced(commit.extents)
         sorter.reset(docId)
         var count = 0L
         var payload = 0L
         var damage = false
         val partial = mark != null && mark.fileNo != 0L
-        if (partial && mark.offset and (LogFormat.ALIGNMENT - 1).toLong() != 0L) throw CorruptionException(location, "watermark of document $docId at unaligned offset ${mark.offset}")
         val extents = commit.extents
         for (e in 0 until extents.count) {
             val fileNo = extents.fileNo(e)

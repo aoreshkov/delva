@@ -16,9 +16,10 @@ import java.util.Arrays
  * Paths are [SingularPath]s (SPEC.md §6.1). Nodes are ints; [NONE] means no path continues. Immutable and thread-safe.
  */
 internal class TypePaths private constructor(
+    /** Node `n`'s children are `[childStart[n], childEnd[n])`: first those by key, sorted, then from `indexStart[n]` on those by index, sorted. */
     private val childStart: IntArray,
+    private val indexStart: IntArray,
     private val childEnd: IntArray,
-    private val childIsIndex: BooleanArray,
     private val childIndex: LongArray,
     private val childKeys: Array<ByteArray>,
     private val childNode: IntArray,
@@ -48,10 +49,16 @@ internal class TypePaths private constructor(
 
     fun childByKey(node: Int, key: ByteArray, offset: Int, length: Int): Int {
         if (node == NONE) return NONE
-        for (c in childStart[node] until childEnd[node]) {
-            if (!childIsIndex[c]) {
-                val k = childKeys[c]
-                if (k.size == length && Arrays.equals(k, 0, length, key, offset, offset + length)) return childNode[c]
+        var lo = childStart[node]
+        var hi = indexStart[node] - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val k = childKeys[mid]
+            val order = Arrays.compareUnsigned(k, 0, k.size, key, offset, offset + length)
+            when {
+                order < 0 -> lo = mid + 1
+                order > 0 -> hi = mid - 1
+                else -> return childNode[mid]
             }
         }
         return NONE
@@ -59,10 +66,8 @@ internal class TypePaths private constructor(
 
     fun childByIndex(node: Int, index: Long): Int {
         if (node == NONE) return NONE
-        for (c in childStart[node] until childEnd[node]) {
-            if (childIsIndex[c] && childIndex[c] == index) return childNode[c]
-        }
-        return NONE
+        val c = Arrays.binarySearch(childIndex, indexStart[node], childEnd[node], index)
+        return if (c >= 0) childNode[c] else NONE
     }
 
     /** Whether some path continues below [node]. */
@@ -138,26 +143,26 @@ internal class TypePaths private constructor(
             val childCount = order.size - 1
             val childStart = IntArray(order.size)
             val childEnd = IntArray(order.size)
-            val isIndex = BooleanArray(childCount)
+            val indexStart = IntArray(order.size)
             val index = LongArray(childCount)
             val keys = Array(childCount) { ByteArray(0) }
             val child = IntArray(childCount)
             var c = 0
             for ((id, n) in order.withIndex()) {
                 childStart[id] = c
-                for ((key, k) in n.keyChildren) {
-                    keys[c] = key.toByteArray(Charsets.UTF_8)
+                for ((key, k) in n.keyChildren.map { (key, k) -> key.toByteArray(Charsets.UTF_8) to k }.sortedWith { a, b -> Arrays.compareUnsigned(a.first, b.first) }) {
+                    keys[c] = key
                     child[c++] = ids.getValue(k)
                 }
-                for ((position, k) in n.indexChildren) {
-                    isIndex[c] = true
+                indexStart[id] = c
+                for ((position, k) in n.indexChildren.entries.sortedBy { it.key }) {
                     index[c] = position
                     child[c++] = ids.getValue(k)
                 }
                 childEnd[id] = c
             }
             return TypePaths(
-                childStart, childEnd, isIndex, index, keys, child,
+                childStart, indexStart, childEnd, index, keys, child,
                 Array(order.size) { order[it].type }, Array(order.size) { order[it].path },
                 if (key == null) NONE else ids.getValue(key), keyPath,
                 if (vectorNode == null) NONE else ids.getValue(vectorNode), vector,

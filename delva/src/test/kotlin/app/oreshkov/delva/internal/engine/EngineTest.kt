@@ -134,6 +134,15 @@ class EngineTest {
     }
 
     @Test
+    fun `text that no longer fits in one array is too large, whatever its characters`() {
+        val out = CharLimitedOutput(maxChars = Int.MAX_VALUE, maxBytes = 10)
+        repeat(3) { out.write("中".toByteArray()) }
+        assertFailsWith<ResultTooLargeException> { out.write("中".toByteArray()) }
+        out.write('a'.code)
+        assertEquals("中中中a", out.text())
+    }
+
+    @Test
     fun `hits stream JSON, guard string reads and stop working after close`() {
         val store = engine(64)
         val big = """{"k":true,"s":"${"é".repeat(500)}","a":[${(1..300).joinToString(",")}]}"""

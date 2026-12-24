@@ -134,4 +134,10 @@ internal object RecordType {
     const val DELETE: Int = 0x30
     const val RELOCATE: Int = 0x40
     const val CHECKPOINT: Int = 0x50
+
+    /** Whether [type] is one of these, in a lane file or the control log. */
+    fun isKnown(type: Int): Boolean = when (type) {
+        FRAGMENT, SEAL, BEGIN, COMMIT, ABORT, TYPEDEF, TYPE, DELETE, RELOCATE, CHECKPOINT -> true
+        else -> false
+    }
 }

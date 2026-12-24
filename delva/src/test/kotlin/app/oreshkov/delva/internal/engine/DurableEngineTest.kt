@@ -3,6 +3,7 @@ package app.oreshkov.delva.internal.engine
 import app.oreshkov.delva.CorruptionException
 import app.oreshkov.delva.CreationOptions
 import app.oreshkov.delva.CreationOptionsMismatchException
+import app.oreshkov.delva.DocId
 import app.oreshkov.delva.DocumentRejectedException
 import app.oreshkov.delva.Durability
 import app.oreshkov.delva.EngineFailedException
@@ -11,6 +12,8 @@ import app.oreshkov.delva.KeyValueQuery
 import app.oreshkov.delva.ResultMode
 import app.oreshkov.delva.StoreLockedException
 import app.oreshkov.delva.StoreOptions
+import app.oreshkov.delva.internal.io.FileIo
+import app.oreshkov.delva.internal.io.FileSystemIo
 import app.oreshkov.delva.internal.io.OpenMode
 import app.oreshkov.delva.internal.io.SimulatedFileSystemIo
 import app.oreshkov.delva.internal.log.FragmentView
@@ -138,6 +141,129 @@ class DurableEngineTest {
             Engine.open(dir, options(64, 1 shl 20), fs).use { reopened ->
                 assertEquals(setOf(first), reopened.documents().keys, target)
             }
+        }
+    }
+
+    @Test
+    fun `a failed sync while flushing, merging or reclaiming loses nothing`() {
+        val options = EngineOptions(
+            CreationOptions(fragmentBytes = 64), StoreOptions(encoderBudgetBytes = 4096), sorterBytes = 4096, keySeed = 7,
+            smallInsertThreshold = 1L shl 20, backgroundFlush = false, segmentBlockBytes = 256,
+            log = LogOptions(laneFileBytes = 4096, controlFileBytes = 4096, preallocateBytes = 0, writeBufferBytes = 4096),
+            compaction = CompactionOptions(bytesPerSecond = 0, minMergeSegments = 100), reclaim = ReclaimOptions(maxLiveRatio = 0.9, bytesPerSecond = 0),
+        )
+        val merging = EngineOptions(
+            options.creation, options.store, sorterBytes = 4096, keySeed = 7, smallInsertThreshold = 1L shl 20, backgroundFlush = false,
+            segmentBlockBytes = 256, log = options.log, compaction = CompactionOptions(bytesPerSecond = 0, minMergeSegments = 2), reclaim = options.reclaim,
+        )
+        val flush: (Engine) -> Unit = { it.flush() }
+        val compact: (Engine) -> Unit = { it.flush(); it.compact() }
+        val reclaim: (Engine) -> Unit = { it.flush(); it.compact(); it.reclaim() }
+        for ((target, opened, action) in listOf(
+            Triple("posting", options, flush), Triple("frag-", options, flush), Triple("deleted-", options, flush), Triple("MANIFEST-", options, flush),
+            Triple("posting", merging, compact), Triple("lane-G", options, reclaim),
+        )) {
+            for (seed in 0 until 4) {
+                val label = "$target, merging ${opened === merging}, seed $seed"
+                val fs = SimulatedFileSystemIo(isWindows = seed % 2 == 1)
+                val expected = HashMap<Long, String>()
+                val store = Engine.open(dir, opened, fs)
+                repeat(3) { round ->
+                    repeat(20) { i -> doc(i, round).let { expected[store.insert(it).raw] = it } }
+                    if (round < 2) store.flush()
+                }
+                val deleted = expected.keys.filter { it % 5 != 0L }
+                store.deleteAll(deleted.map(::DocId))
+                expected -= deleted.toSet()
+                var failed = false
+                fs.failNextForce { path -> path.fileName.toString().startsWith(target).also { if (it) failed = true } }
+                runCatching { action(store) }
+                assertTrue(failed, "$label: no sync failed")
+                // A store that carries on must keep what it acknowledges.
+                runCatching { store.insert(doc(99)).raw }.onSuccess { expected[it] = doc(99) }
+                runCatching { store.close() }
+                fs.crash(Random(seed), pages = seed >= 2)
+                Engine.open(dir, opened, fs).use { reopened ->
+                    assertEquals(expected, reopened.documents(), label)
+                    assertEquals(emptyList(), reopened.verify().issues, label)
+                    reclaim(reopened)
+                    assertEquals(expected, reopened.documents(), label)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `records a failed sync left readable are durable once the store reopened`() {
+        // The page cache serves what never reached the disk, and a second sync doesn't write it.
+        val small = LogOptions(laneFileBytes = 4096, controlFileBytes = 4096, preallocateBytes = 0, writeBufferBytes = 4096, largeLaneSyncBytes = 0)
+        for (target in listOf("lane-S", "ctl-")) {
+            for (log in listOf(TestEngines.LOG, small)) {
+                for (inserts in 1..12) {
+                    val label = "$target, $inserts inserts, files of ${log.laneFileBytes} bytes"
+                    val fs = SimulatedFileSystemIo()
+                    val options = options(64, log = log)
+                    val store = Engine.open(dir, options, fs)
+                    val acknowledged = (0 until inserts).associate { store.insert(doc(it)).raw to doc(it) }
+                    fs.failNextForce(keepsReadable = true) { it.fileName.toString().startsWith(target) }
+                    assertFailsWith<EngineFailedException>(label) { store.insert(doc(inserts)) }
+                    store.close()
+                    fs.restart()
+                    val reopened = Engine.open(dir, options, fs)
+                    val seen = reopened.documents()
+                    assertTrue(seen.entries.containsAll(acknowledged.entries), label)
+                    val last = reopened.insert(doc(99)).raw
+                    fs.crash(Random(inserts))
+                    Engine.open(dir, options, fs).use { again ->
+                        assertEquals(seen + (last to doc(99)), again.documents(), label)
+                        assertEquals(emptyList(), again.verify().issues, label)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a new store's directory survives a crash`() {
+        val deep = Path.of("/data/stores/orders")
+        val fs = SimulatedFileSystemIo()
+        val store = Engine.open(deep, options(), fs)
+        val docId = store.insert(doc(1)).raw
+        fs.crashKeeping { true }
+        Engine.open(deep, options(), fs).use { assertEquals(setOf(docId), it.documents().keys) }
+        // The entries of its directories are synced before anything is acknowledged, not only by a lucky writeback.
+        for (seed in 0 until 10) {
+            val other = SimulatedFileSystemIo()
+            val acknowledged = Engine.open(deep, options(), other).insert(doc(1)).raw
+            other.crash(Random(seed))
+            Engine.open(deep, options(), other).use { assertEquals(setOf(acknowledged), it.documents().keys, "seed $seed") }
+        }
+    }
+
+    @Test
+    fun `an open that can't read the header of an unlisted log file deletes nothing`() {
+        val fs = SimulatedFileSystemIo()
+        Engine.open(dir, options(), fs).close()
+        val metadata = fs.files().filter { it.fileName.toString().startsWith("MANIFEST") || it.fileName.toString() == "CURRENT" }.associateWith { fs.bytes(it) }
+        Engine.open(dir, options(), fs).use { it.insert(doc(1)) }
+        // The metadata from before the log files were created, as a crash leaves it: they are on disk and not listed.
+        for (path in fs.files().filter { it.fileName.toString().startsWith("MANIFEST") || it.fileName.toString() == "CURRENT" }) fs.delete(path)
+        for ((path, bytes) in metadata) {
+            fs.open(path, OpenMode.CREATE_NEW).use {
+                it.write(0, bytes, 0, bytes.size)
+                it.force(true)
+            }
+        }
+        fs.syncDirectory(dir)
+        fs.restart()
+        val logs = fs.files().filter { it.parent.fileName.toString() in setOf(LogFiles.DATA_DIR, LogFiles.CONTROL_DIR) }.associateWith { fs.bytes(it).toList() }
+        assertTrue(logs.size >= 2, "$logs")
+        for (unreadable in logs.keys) {
+            val failing = object : FileSystemIo by fs {
+                override fun open(path: Path, mode: OpenMode): FileIo = if (path == unreadable) throw IOException("Too many open files") else fs.open(path, mode)
+            }
+            assertEquals("Too many open files", assertFailsWith<IOException> { Engine.open(dir, options(), failing) }.message)
+            assertEquals(logs, logs.keys.filter { fs.exists(it) }.associateWith { fs.bytes(it).toList() }, "after $unreadable couldn't be read")
         }
     }
 

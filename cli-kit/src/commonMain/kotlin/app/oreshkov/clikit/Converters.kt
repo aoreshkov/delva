@@ -144,7 +144,7 @@ public object Converters {
                 raw.isNotEmpty() && raw.all { it in '0'..'9' } -> epochMillis(raw)
                 raw.startsWith('-') -> parseDuration(raw.substring(1)).map { TimePoint.Relative(-it) }
                 raw.startsWith('+') -> parseDuration(raw.substring(1)).map { TimePoint.Relative(it) }
-                DURATION.matches(raw) -> parseDuration(raw).map {
+                raw.length <= MAX_DURATION_CHARS && DURATION.matches(raw) -> parseDuration(raw).map {
                     TimePoint.Relative(if (bare == TimePoint.Direction.PAST) -it else it)
                 }
                 else -> try {
@@ -164,7 +164,13 @@ public object Converters {
     /** Largest first: a compound must give them in this order, each once. */
     private val DURATION_UNITS = listOf("w", "d", "h", "m", "s", "ms")
 
+    /** More than every unit once with any number a `Long` holds; the patterns take time and stack that grow with the text. */
+    private const val MAX_DURATION_CHARS = 200
+
     private fun parseDuration(raw: String): ConversionResult<Duration> {
+        if (raw.length > MAX_DURATION_CHARS) {
+            return ConversionResult.Invalid("'${raw.take(SHOWN_CHARS)}…' is not a duration such as 90s, 30m, 2h, 7d or 1h30m")
+        }
         if (CALENDAR_UNIT.containsMatchIn(raw)) {
             return ConversionResult.Invalid("'$raw': months and years have no fixed length; give days or weeks")
         }
@@ -197,6 +203,9 @@ public object Converters {
         }
         return if (amount > Long.MAX_VALUE / millisPerUnit) null else (amount * millisPerUnit).milliseconds
     }
+
+    /** How much of a value that is far too long a message quotes. */
+    private const val SHOWN_CHARS = 40
 
     private const val MILLIS_PER_DAY = 86_400_000L
 

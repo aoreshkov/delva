@@ -11,7 +11,8 @@ import java.nio.charset.CodingErrorAction
 public interface BinaryPayload {
     /**
      * The payload as UTF-8 bytes, interleaved in order with [TerminalIo.out]. Its `flush` flushes only at a terminal;
-     * the program's run flushes what is left. Never close it: it is stdout.
+     * the program's run flushes what is left. Never close it: it is stdout. A write may throw an `IOException` once an
+     * earlier one failed, as when the pipe's reader went away; a handler lets it escape, and [Program] reports it.
      */
     public val payload: OutputStream
 }

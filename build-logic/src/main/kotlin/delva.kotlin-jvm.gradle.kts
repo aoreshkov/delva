@@ -106,6 +106,14 @@ tasks.named<Test>("heapCappedTest") {
     jvmArgs("-XX:MaxDirectMemorySize=64m")
 }
 
+// What these find depends on the moment and the machine, and on files that aren't inputs: a run asked for is a run.
+listOf("crashTest", "reportTest").forEach { taskName ->
+    tasks.named<Test>(taskName) {
+        outputs.upToDateWhen { false }
+        outputs.cacheIf("every run differs") { false }
+    }
+}
+
 val checkSelfContainedComments = registerCheckSelfContainedComments()
 
 tasks.named("check") {

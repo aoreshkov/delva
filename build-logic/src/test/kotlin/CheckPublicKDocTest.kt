@@ -65,6 +65,31 @@ class CheckPublicKDocTest {
     }
 
     @Test
+    fun checksEnumEntriesAfterOneThatSpansLines() {
+        val source = """
+            /** Documented. */
+            public enum class Shape(public val corners: Int) {
+                /** Documented. */
+                TRIANGLE(
+                    3,
+                ),
+                SQUARE(4),
+
+                /** Documented. */
+                CIRCLE(0) {
+                    override fun toString() = "round"
+                },
+                LINE(
+                    2,
+                );
+
+                public fun area(): Int = 0
+            }
+        """
+        assertEquals(listOf("2: corners", "7: SQUARE", "13: LINE", "17: area"), undocumented(source))
+    }
+
+    @Test
     fun countsParenthesesOutsideLiterals() {
         assertEquals(2, parenthesisDepth("@A(\"x)\", B("))
         assertEquals(-1, parenthesisDepth("""')' + "\")")"""))

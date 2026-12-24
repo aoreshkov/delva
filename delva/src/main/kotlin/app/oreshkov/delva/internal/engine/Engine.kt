@@ -53,6 +53,7 @@ import app.oreshkov.delva.internal.compress.DictionaryFiles
 import app.oreshkov.delva.internal.compress.DictionaryTrainer
 import app.oreshkov.delva.internal.compress.FragmentCodecs
 import app.oreshkov.delva.internal.io.FileSystemIo
+import app.oreshkov.delva.internal.io.createDirectoriesDurably
 import app.oreshkov.delva.internal.io.uninterruptibly
 import app.oreshkov.delva.internal.log.ControlRecords
 import app.oreshkov.delva.internal.log.Extents
@@ -548,6 +549,8 @@ internal class Engine private constructor(
 
     override fun currentSnapshot(): Snapshot = registry.current()
 
+    override fun inFlightCeiling(snapshot: Snapshot): Long = registry.inFlightCeiling(snapshot)
+
     /** Type names are only ever added, so every version reads the one dictionary. */
     override fun dictionaryOf(version: Version): TypeDictionary = dictionary
 
@@ -556,7 +559,7 @@ internal class Engine private constructor(
         val (snapshot, version) = openView()
         // Taken before the listing, so a file made between the two is listed.
         val newFilesFrom = files.peekNextFileNo()
-        return ScrubView(snapshot, version, files.listed(), files, files, files::isListedLane, files::isListedControl, newFilesFrom) { _, handle -> handle.size() }
+        return ScrubView(snapshot, version, files.listed(), files, files, codecs, files::isListedLane, files::isListedControl, newFilesFrom) { _, handle -> handle.size() }
     }
 
     // ---- types ---------------------------------------------------------------------------------------------------
@@ -578,6 +581,7 @@ internal class Engine private constructor(
             LongArray(assignments.size) { assignments[it].first.nodePre },
             names,
         )
+        awaitMemtableRoom()
         await(writer.submit(request))
     }
 
@@ -588,6 +592,7 @@ internal class Engine private constructor(
         val typeId = dictionary.idOf(name)
         if (typeId == 0) return 0
         val request = WriteRequest.ClearType(typeId)
+        awaitMemtableRoom()
         await(writer.submit(request))
         return request.cleared
     }
@@ -864,6 +869,7 @@ internal class Engine private constructor(
 
         fun give(ingest: Ingest) {
             if (ingest.promoted || ingest.retainedBytes > MAX_POOLED_INGEST_BYTES) return
+            ingest.forget()
             if (size.incrementAndGet() > MAX_POOLED_INGESTS) {
                 size.decrementAndGet()
                 return
@@ -914,7 +920,7 @@ internal class Engine private constructor(
             val current = dir.resolve(ManifestStore.CURRENT)
             // An existence check reads directory metadata only; it doesn't open the file.
             if (opening == Opening.OPEN && !io.exists(current)) throw StoreNotFoundException(dir)
-            if (opening != Opening.OPEN) io.createDirectories(dir)
+            if (opening != Opening.OPEN) io.createDirectoriesDurably(dir)
             val lock = StoreLock.acquire(dir, io)
             try {
                 // Checked again under the lock: another process may have created the store since.

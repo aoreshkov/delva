@@ -6,6 +6,7 @@ import app.oreshkov.delva.Normalization
 import app.oreshkov.delva.UnsupportedFormatException
 import app.oreshkov.delva.VectorField
 import app.oreshkov.delva.VectorMetric
+import app.oreshkov.delva.internal.bits.DocIdSet
 import app.oreshkov.delva.internal.bytes.ByteReader
 import app.oreshkov.delva.internal.bytes.Crc32c
 import app.oreshkov.delva.internal.bytes.GrowableBytes
@@ -18,6 +19,8 @@ import app.oreshkov.delva.internal.io.replace
 import app.oreshkov.delva.internal.lsm.SegmentFormat
 import app.oreshkov.delva.internal.path.SingularPath
 import app.oreshkov.delva.internal.term.IndexPolicy
+import java.io.IOException
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.util.Locale
 
@@ -257,7 +260,7 @@ internal class Manifest(
                 val state = r.readByte()
                 val committedEnd = r.readLongLE()
                 val discardedBytes = r.readLongLE()
-                if (fileNo <= 0 || fileNo >= nextFileNo || (kind != KIND_CONTROL && kind != KIND_LANE) || laneId < 0 || state > 1 || committedEnd < 0 || discardedBytes < 0 || (kind == KIND_CONTROL && (committedEnd != 0L || discardedBytes != 0L))) {
+                if (fileNo <= 0 || fileNo >= nextFileNo || (kind != KIND_CONTROL && kind != KIND_LANE) || laneId < 0 || state > 1 || committedEnd < 0 || !aligned(committedEnd) || discardedBytes < 0 || (kind == KIND_CONTROL && (committedEnd != 0L || discardedBytes != 0L))) {
                     throw CorruptionException(source, "invalid file entry ($fileNo, $kind, $laneId, $state, $committedEnd, $discardedBytes)")
                 }
                 files += ManifestFile(fileNo, kind == KIND_CONTROL, laneId, state == 1, committedEnd, discardedBytes)
@@ -277,7 +280,7 @@ internal class Manifest(
                 val docId = r.readLongLE()
                 val fileNo = r.readLongLE()
                 val offset = r.readLongLE()
-                if (docId < 0 || fileNo < 0 || fileNo >= nextFileNo || offset < 0 || (fileNo == 0L && offset != 0L)) throw CorruptionException(source, "invalid watermark ($docId, $fileNo, $offset)")
+                if (docId !in 0..DocIdSet.MAX_DOC_ID || fileNo < 0 || fileNo >= nextFileNo || offset < 0 || !aligned(offset) || (fileNo == 0L && offset != 0L)) throw CorruptionException(source, "invalid watermark ($docId, $fileNo, $offset)")
                 watermarks += ManifestWatermark(docId, fileNo, offset)
             }
             val dictionaryCount = r.readVarInt(r.remaining / 2)
@@ -317,7 +320,7 @@ internal class Manifest(
             val vectorField = if (version == VECTOR_FORMAT_VERSION) readVectorField(r, source) else null
             if (r.remaining != 0) throw CorruptionException(source, "${r.remaining} trailing bytes")
             if (vectorField == null) segments.firstOrNull { it.index == SegmentFormat.INDEX_VECTOR }?.let { throw CorruptionException(source, "vector segment ${it.fileNo} in a store without a vector field") }
-            if (manifestNo <= 0 || fragmentBytes <= 0 || nextDocId < 0 || lastLsn < 0 || indexedUpToLsn < 0 || indexedUpToLsn > lastLsn || abortedFileNo !in 0 until nextFileNo || typeDictionaryFileNo !in 0 until nextFileNo || deletedFileNo !in 0 until nextFileNo) {
+            if (manifestNo <= 0 || fragmentBytes <= 0 || nextFileNo !in 1..LogFiles.MAX_FILE_NO + 1 || nextDocId !in 0..DocIdSet.MAX_DOC_ID + 1 || lastLsn < 0 || indexedUpToLsn < 0 || indexedUpToLsn > lastLsn || abortedFileNo !in 0 until nextFileNo || typeDictionaryFileNo !in 0 until nextFileNo || deletedFileNo !in 0 until nextFileNo) {
                 throw CorruptionException(source, "invalid field values")
             }
             val manifest = Manifest(manifestNo, fragmentBytes, budget, hashTerms, nextFileNo, nextDocId, lastLsn, files, indexedUpToLsn, abortedFileNo, typeDictionaryFileNo, deletedFileNo, segments, watermarks, dictionaries, indexPolicy, normalization, documentKey, vectorField)
@@ -329,6 +332,9 @@ internal class Manifest(
             }
             return manifest
         }
+
+        /** Whether a record can start or end at [offset] of a log file. */
+        private fun aligned(offset: Long): Boolean = offset and (LogFormat.ALIGNMENT - 1).toLong() == 0L
 
         private fun readVectorField(r: ByteReader, source: String): VectorField {
             val length = r.readVarInt(r.remaining)
@@ -404,28 +410,17 @@ internal class ManifestStore(private val io: FileSystemIo, private val dir: Path
             for (path in io.list(dir)) if (manifestNo(path) != null || path.fileName.toString().endsWith(".tmp")) io.discard(path, graveyard)
             return null
         }
-        val named = parseCurrent(readAll(currentPath))
-        var failure: CorruptionException? = null
-        if (named != null) {
-            try {
-                return decodeAt(named).also { previousNo = it.manifestNo }
-            } catch (e: CorruptionException) {
-                failure = e
-            } catch (e: java.io.IOException) {
-                failure = CorruptionException(dir.resolve(nameOf(named)).toString(), "unreadable", e)
-            }
-        }
-        val candidates = io.list(dir).mapNotNull { manifestNo(it) }.filter { it != named }.sortedDescending()
-        for (no in candidates) {
-            val manifest = try {
-                decodeAt(no)
-            } catch (_: CorruptionException) {
-                continue
-            }
-            if (filesExist(manifest)) return manifest.also { previousNo = it.manifestNo }
-        }
-        throw failure ?: CorruptionException(currentPath.toString(), "CURRENT doesn't name a MANIFEST")
+        val named = parseCurrent(readAll(io, currentPath))
+        val failures = Failures()
+        val manifest = firstReadable(currentFirst(named), failures) { no -> decodeAt(no).takeIf { no == named || filesExist(it) } }
+        if (manifest != null) return manifest.also { previousNo = it.manifestNo }
+        throw failures.unreadable?.let { CorruptionException(currentPath.toString(), "the MANIFEST it names is unreadable, and no other one can take its place", it) }
+            ?: failures.damaged ?: CorruptionException(currentPath.toString(), "CURRENT doesn't name a MANIFEST")
     }
+
+    /** The numbers of the MANIFESTs to try, in order: [named] by `CURRENT`, then the others on disk, newest first. */
+    private fun currentFirst(named: Long?): List<Long> =
+        listOfNotNull(named) + io.list(dir).mapNotNull { manifestNo(it) }.filter { it != named }.sortedDescending()
 
     /**
      * The store's MANIFEST, read without writing or deleting anything, or null for a directory without a store. Meant
@@ -437,22 +432,13 @@ internal class ManifestStore(private val io: FileSystemIo, private val dir: Path
         val currentPath = dir.resolve(CURRENT)
         if (!io.exists(currentPath)) return null
         val named = try {
-            parseCurrent(readAll(currentPath))
-        } catch (_: java.io.IOException) {
+            parseCurrent(readAll(io, currentPath))
+        } catch (_: IOException) {
             null
         }
-        val others = io.list(dir).mapNotNull { manifestNo(it) }.filter { it != named }.sortedDescending()
-        var failure: CorruptionException? = null
-        for (no in listOfNotNull(named) + others) {
-            try {
-                return decodeAt(no)
-            } catch (e: CorruptionException) {
-                failure = failure ?: e
-            } catch (_: java.io.IOException) {
-                // Replaced or deleted since the listing; another MANIFEST answers the same.
-            }
-        }
-        throw failure ?: CorruptionException(currentPath.toString(), "CURRENT doesn't name a readable MANIFEST")
+        val failures = Failures()
+        return firstReadable(currentFirst(named), failures) { decodeAt(it) }
+            ?: throw failures.damaged ?: CorruptionException(currentPath.toString(), "CURRENT doesn't name a readable MANIFEST", failures.unreadable)
     }
 
     /**
@@ -466,9 +452,7 @@ internal class ManifestStore(private val io: FileSystemIo, private val dir: Path
     private fun decodeAt(no: Long): Manifest {
         val path = dir.resolve(nameOf(no))
         if (!io.exists(path)) throw CorruptionException(path.toString(), "missing")
-        val manifest = Manifest.decode(readAll(path), path)
-        if (manifest.manifestNo != no) throw CorruptionException(path.toString(), "holds MANIFEST ${manifest.manifestNo}")
-        return manifest
+        return read(io, dir, no)
     }
 
     private fun writeDurably(tmp: Path, target: Path, bytes: ByteArray) {
@@ -480,23 +464,56 @@ internal class ManifestStore(private val io: FileSystemIo, private val dir: Path
         io.replace(tmp, target)
     }
 
-    private fun readAll(path: Path): ByteArray = io.open(path, OpenMode.READ).use { file ->
-        val size = file.size()
-        if (size > MAX_MANIFEST_BYTES) throw CorruptionException(path.toString(), "$size bytes")
-        ByteArray(size.toInt()).also { file.readFully(0, it, 0, it.size) }
-    }
-
     private fun parseCurrent(bytes: ByteArray): Long? {
         val text = String(bytes, Charsets.US_ASCII)
         val match = CURRENT_TEXT.matchEntire(text) ?: return null
         return match.groupValues[1].toLongOrNull()
     }
 
+    /** Why [firstReadable] passed over MANIFESTs: the first of each kind. One that is gone was replaced, which is no failure. */
+    class Failures {
+        var damaged: CorruptionException? = null
+        var unreadable: IOException? = null
+    }
+
     companion object {
         const val CURRENT: String = "CURRENT"
+
+        /**
+         * The first MANIFEST that [read] gives for one of [numbers], or null. One that is damaged, gone or can't be read
+         * just now is passed over ([failures]), as the next one may still answer, and so is one [read] gives null for.
+         */
+        inline fun firstReadable(numbers: Iterable<Long>, failures: Failures, read: (Long) -> Manifest?): Manifest? {
+            for (no in numbers) {
+                try {
+                    return read(no) ?: continue
+                } catch (e: CorruptionException) {
+                    failures.damaged = failures.damaged ?: e
+                } catch (_: NoSuchFileException) {
+                } catch (e: IOException) {
+                    failures.unreadable = failures.unreadable ?: e
+                }
+            }
+            return null
+        }
+
         private const val MAX_MANIFEST_BYTES = 64L * 1024 * 1024
         private val CURRENT_TEXT = Regex("MANIFEST-(\\d{6,18})\n")
         private val NAME = Regex("MANIFEST-(\\d{6,18})")
+
+        /** MANIFEST [no] of the store in [dir]. */
+        fun read(io: FileSystemIo, dir: Path, no: Long): Manifest {
+            val path = dir.resolve(nameOf(no))
+            val manifest = Manifest.decode(readAll(io, path), path)
+            if (manifest.manifestNo != no) throw CorruptionException(path.toString(), "holds MANIFEST ${manifest.manifestNo}")
+            return manifest
+        }
+
+        private fun readAll(io: FileSystemIo, path: Path): ByteArray = io.open(path, OpenMode.READ).use { file ->
+            val size = file.size()
+            if (size > MAX_MANIFEST_BYTES) throw CorruptionException(path.toString(), "$size bytes")
+            ByteArray(size.toInt()).also { file.readFully(0, it, 0, it.size) }
+        }
 
         fun nameOf(no: Long): String = "MANIFEST-%06d".format(Locale.ROOT, no)
 

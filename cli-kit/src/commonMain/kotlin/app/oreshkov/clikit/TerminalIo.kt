@@ -13,7 +13,7 @@ public interface TerminalIo {
     public fun out(text: String)
 
     /**
-     * Progress, tables, warnings, errors — everything a pipe should not receive. A terminal that buffers stdout
+     * Progress, notices, warnings, errors — everything a pipe should not receive. A terminal that buffers stdout
      * delivers it first, so that streams merged on one reader keep the order they were written in.
      */
     public fun err(text: String)
@@ -78,6 +78,12 @@ public interface TerminalIo {
      */
     public fun stdoutState(): StdoutState = StdoutState.Written
 }
+
+/**
+ * Marks what a payload stream throws once stdout failed: the command stopped because its output has nowhere to go, which
+ * [TerminalIo.stdoutState] tells [Program] more about.
+ */
+internal interface PayloadLost
 
 /** What became of the payload written to stdout; see [TerminalIo.stdoutState]. */
 public enum class StdoutState {

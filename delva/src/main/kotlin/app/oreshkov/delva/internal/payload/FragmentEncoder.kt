@@ -3,6 +3,7 @@ package app.oreshkov.delva.internal.payload
 import app.oreshkov.delva.internal.bytes.GrowableBytes
 import app.oreshkov.delva.internal.bytes.LittleEndian
 import app.oreshkov.delva.internal.canon.CanonicalNumber
+import app.oreshkov.delva.internal.hash.HashSeed
 import app.oreshkov.delva.internal.hash.Xxh3
 import app.oreshkov.delva.internal.parse.JsonToken
 import app.oreshkov.delva.internal.parse.JsonTokenSource
@@ -295,7 +296,7 @@ internal class FragmentEncoder {
     private fun intern(bytes: ByteArray, start: Int, length: Int): Int {
         if (2 * (keyCount + 1) > table.size) rehash(bytes, table.size * 2)
         val mask = table.size - 1
-        var slot = Xxh3.hash64(bytes, start, length, 0L).toInt() and mask
+        var slot = Xxh3.hash64(bytes, start, length, HashSeed.value).toInt() and mask
         while (true) {
             val entry = table[slot]
             if (entry == 0) break
@@ -317,7 +318,7 @@ internal class FragmentEncoder {
         table = IntArray(newSize)
         val mask = newSize - 1
         for (k in 0 until keyCount) {
-            var slot = Xxh3.hash64(bytes, keyPos[k], keyLen[k], 0L).toInt() and mask
+            var slot = Xxh3.hash64(bytes, keyPos[k], keyLen[k], HashSeed.value).toInt() and mask
             while (table[slot] != 0) slot = (slot + 1) and mask
             table[slot] = k + 1
         }

@@ -11,13 +11,16 @@ import kotlin.random.Random
  * An in-memory disk for deterministic crash tests.
  *
  * - **Files** keep their durable bytes and the ordered list of writes and truncations made since the last `force`.
- *   Reads see everything written. A scheduled force failure drops the unsynced changes and throws (fsyncgate).
- * - **Directory entries** (create, rename, delete) are pending until [syncDirectory] of their directory on [Platform.LINUX]
- *   and durable at once on Windows. What an open file allows depends on the [Platform]: see there.
+ *   Reads see everything written. A scheduled force failure drops the unsynced changes and throws (fsyncgate); or it
+ *   leaves them readable and counts them as written, as the page cache of ext4 and XFS does, so that no later `force`
+ *   makes them durable unless they're written again.
+ * - **Directory entries** (create, rename, delete, and directories created) are pending until [syncDirectory] of their
+ *   directory on [Platform.LINUX] and durable at once on Windows. A directory lost in a crash takes what is in it along.
+ *   What an open file allows depends on the [Platform]: see there.
  * - **Processes.** The instance is one process's view of the disk; [process] gives another one over the same disk,
  *   with its own handles and locks, so a writer and its readers can share a disk. A lock held by one process isn't
  *   granted to another. [exit] ends one process: its handles close and its locks go; [exitAfter] ends it at an I/O
- *   call, as a process that dies mid-write.
+ *   call, and a write it dies in leaves a prefix of its bytes.
  * - **Torn reads.** After [tearReads], a read of the range another process wrote last may see each 4 KiB page of it
  *   either before or after that write. A page lands at random on reads and stays landed, as in a page cache: what a
  *   reader of a file that is being appended to can see while page copies are under way. With `landOnNextCall`, the
@@ -87,7 +90,10 @@ internal class SimulatedFileSystemIo private constructor(private val disk: Disk)
         /** Atomic across directories too: a sync of either one makes all of it durable. */
         class Rename(val from: Path, val to: Path, val inode: Inode) : DirOp(setOf(from.parent, to.parent))
         class Delete(val path: Path) : DirOp(setOf(path.parent))
+        class CreateDirectory(val path: Path) : DirOp(setOf(path.parent))
     }
+
+    private class ForceFailure(val path: (Path) -> Boolean, val keepsReadable: Boolean)
 
     /** The state every process view shares; its monitor is the one lock. */
     private class Disk(val platform: Platform) {
@@ -97,12 +103,13 @@ internal class SimulatedFileSystemIo private constructor(private val disk: Disk)
         /** Delete-pending names ([Platform.WINDOWS_LEGACY]): gone once their inode has no open handle. */
         val ghosts = HashMap<Path, Inode>()
         val directories = HashSet<Path>()
+        val durableDirectories = HashSet<Path>()
         val pendingDirOps = ArrayList<DirOp>()
         val locks = HashMap<Path, SimulatedFileSystemIo>()
         var epoch = 0
         var crashAt = -1L
         var down = false
-        val forceFailures = ArrayList<(Path) -> Boolean>()
+        val forceFailures = ArrayList<ForceFailure>()
         val closeFailures = ArrayList<(Path) -> Boolean>()
 
         @Volatile
@@ -124,6 +131,9 @@ internal class SimulatedFileSystemIo private constructor(private val disk: Disk)
 
     /** The disk-wide call number at which this process exits ([exitAfter]); -1 for none. */
     private var exitAt = -1L
+
+    /** Whether this process ended, by [exit] or [exitAfter]. */
+    val hasExited: Boolean get() = synchronized(lock) { exited }
 
     override val isWindows: Boolean get() = disk.platform.isWindows
 
@@ -169,8 +179,11 @@ internal class SimulatedFileSystemIo private constructor(private val disk: Disk)
         disk.crashAt = disk.calls + n
     }
 
-    /** Makes the next `force` of a file matching [path] fail after dropping that file's unsynced changes. */
-    fun failNextForce(path: (Path) -> Boolean) = synchronized(lock) { disk.forceFailures += path }
+    /**
+     * Makes the next `force` of a file matching [path] fail after dropping that file's unsynced changes; with
+     * [keepsReadable], reads still see them until a crash, though they are lost for good (see the class comment).
+     */
+    fun failNextForce(keepsReadable: Boolean = false, path: (Path) -> Boolean) = synchronized(lock) { disk.forceFailures += ForceFailure(path, keepsReadable) }
 
     /** Makes the next `close` of a handle on a file matching [path] throw, after it has closed the handle. */
     fun failNextClose(path: (Path) -> Boolean) = synchronized(lock) { disk.closeFailures += path }
@@ -217,8 +230,7 @@ internal class SimulatedFileSystemIo private constructor(private val disk: Disk)
             inode.current = inode.durable.copyOf(inode.durable.size)
             inode.size = inode.durableSize
         }
-        disk.names.clear()
-        disk.names.putAll(disk.durableNames)
+        loseNames()
         reboot()
     }
 
@@ -297,7 +309,18 @@ internal class SimulatedFileSystemIo private constructor(private val disk: Disk)
             inode.current = inode.durable.copyOf(inode.durable.size)
             inode.size = inode.durableSize
         }
+        loseNames()
         reboot()
+    }
+
+    /** Drops every name that isn't durable, or whose directory, or one above it, isn't. */
+    private fun loseNames() {
+        fun durable(dir: Path?): Boolean = dir == null || dir.parent == null || (dir in disk.durableDirectories && durable(dir.parent))
+        disk.durableDirectories.removeAll(disk.durableDirectories.filterNot { durable(it) }.toSet())
+        disk.durableNames.keys.removeAll { !durable(it.parent) }
+        disk.directories.removeAll { it.parent != null && it !in disk.durableDirectories }
+        disk.names.clear()
+        disk.names.putAll(disk.durableNames)
     }
 
     /** Ends every process without losing anything: handles and locks go away, data stays. */
@@ -375,10 +398,9 @@ internal class SimulatedFileSystemIo private constructor(private val disk: Disk)
 
     override fun createDirectories(dir: Path) = synchronized(lock) {
         call()
-        var d: Path? = dir.normalize()
-        while (d != null) {
-            disk.directories.add(d)
-            d = d.parent
+        for (d in generateSequence(dir.normalize()) { it.parent }.toList().asReversed()) {
+            // What has no parent, a root or the working directory's first level, exists for good.
+            if (disk.directories.add(d) && d.parent != null) dirOp(DirOp.CreateDirectory(d))
         }
     }
 
@@ -476,6 +498,7 @@ internal class SimulatedFileSystemIo private constructor(private val disk: Disk)
                 disk.durableNames[op.to] = op.inode
             }
             is DirOp.Delete -> disk.durableNames.remove(op.path)
+            is DirOp.CreateDirectory -> disk.durableDirectories.add(op.path)
         }
     }
 
@@ -557,9 +580,19 @@ internal class SimulatedFileSystemIo private constructor(private val disk: Disk)
         }
 
         override fun write(position: Long, source: ByteArray, offset: Int, length: Int) = synchronized(lock) {
+            if (exitAt >= 0 && disk.calls + 1 >= exitAt && !exited && !disk.down && writable && !closed && handleEpoch == disk.epoch) {
+                // The process dies in this write: some of it was already done.
+                val done = Random(disk.calls).nextInt(length + 1)
+                if (done > 0) apply(Change.Write(position, source.copyOfRange(offset, offset + done)))
+            }
             check()
             if (!writable) throw IOException("$path is open for reading")
-            val change = Change.Write(position, source.copyOfRange(offset, offset + length))
+            apply(Change.Write(position, source.copyOfRange(offset, offset + length)))
+        }
+
+        private fun apply(change: Change.Write) {
+            val position = change.position
+            val length = change.bytes.size
             // Only while reads tear: a copy of every write is costly for long simulations.
             val before = if (disk.tearReads != null) currentRange(inode, position, length) else null
             inode.pending += change
@@ -575,13 +608,15 @@ internal class SimulatedFileSystemIo private constructor(private val disk: Disk)
 
         private fun forceLocked() = synchronized(lock) {
             check()
-            val failure = disk.forceFailures.indexOfFirst { it(path) }
-            if (failure >= 0) {
-                disk.forceFailures.removeAt(failure)
+            val index = disk.forceFailures.indexOfFirst { it.path(path) }
+            if (index >= 0) {
+                val failure = disk.forceFailures.removeAt(index)
                 inode.pending.clear()
-                inode.current = inode.durable.copyOf(inode.durable.size)
-                inode.size = inode.durableSize
-                inode.lastWrite = null
+                if (!failure.keepsReadable) {
+                    inode.current = inode.durable.copyOf(inode.durable.size)
+                    inode.size = inode.durableSize
+                    inode.lastWrite = null
+                }
                 throw IOException("simulated fsync failure on $path")
             }
             for (change in inode.pending) applyTo(inode, change, durable = true)

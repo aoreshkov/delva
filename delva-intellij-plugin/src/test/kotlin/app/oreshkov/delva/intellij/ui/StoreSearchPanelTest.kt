@@ -13,6 +13,7 @@ import com.intellij.openapi.util.io.FileUtil
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.ui.components.ActionLink
 import com.intellij.util.ui.UIUtil
 import kotlinx.coroutines.runBlocking
 import java.awt.Component
@@ -221,6 +222,47 @@ class StoreSearchPanelTest : BasePlatformTestCase() {
     fun `test names its list of hits for a screen reader`() {
         val list = UIUtil.uiTraverser(searching(dir)).filter(JList::class.java).toList().single()
         assertEquals("Hits", list.accessibleContext.accessibleName)
+    }
+
+    fun `test a search in another's place lists only its own hits`() {
+        numbers(300)
+        val panel = searching(dir)
+        panel.setPathQuery("$.n", scan = true)
+        panel.search()
+        panel.setKeyValueQuery("n", "7")
+        panel.search()
+        awaitRead(panel)
+        assertEquals("""{"n":7}""", panel.listed.single().preview)
+        settle()
+        assertEquals("1 hit.", panel.statusText)
+        assertEquals(1, panel.listed.size)
+    }
+
+    fun `test Stop ends a search, whose hits aren't listed later`() {
+        numbers(300)
+        val panel = searching(dir)
+        panel.setPathQuery("$.n", scan = true)
+        panel.search()
+        assertTrue(panel.isReading)
+        UIUtil.uiTraverser(panel).filter(ActionLink::class.java).single { it.text == "Stop" }.doClick()
+        assertFalse(panel.isReading)
+        settle()
+        assertEquals("Stopped.", panel.statusText)
+        assertEmpty(panel.listed)
+
+        panel.search()
+        awaitRead(panel)
+        assertEquals("a stopped search can be run again", 100, panel.listed.size)
+    }
+
+    private fun numbers(count: Int) = runBlocking { JsonStore.create(dir).use { writer -> repeat(count) { writer.insert("""{"n": $it}""") } } }
+
+    /** Lets a whole search start and end after what went before it, so an outcome still to come would have come. */
+    private fun settle() {
+        val other = searching(dir)
+        other.setPathQuery("$.n", scan = true)
+        other.search()
+        awaitRead(other)
     }
 
     private fun searching(dir: Path) = StoreSearchPanel(project, testRootDisposable).apply { show(dir) }

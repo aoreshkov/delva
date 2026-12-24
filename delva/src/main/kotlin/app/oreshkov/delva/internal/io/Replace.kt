@@ -12,7 +12,9 @@ private val REPLACE_BACKOFF_MILLIS = longArrayOf(1, 2, 4, 8, 16, 32, 64, 128, 25
  * Windows a target that another handle has open can't be replaced: the rename fails with `AccessDeniedException`, or
  * with a sharing violation when that handle didn't allow deletion. Readers, antivirus and backup tools hold such a
  * handle only for a moment, so the rename is retried with backoff for about a second before the failure is passed on.
- * A failed rename changes nothing, so retrying it is safe. Elsewhere it is a plain [FileSystemIo.atomicRename].
+ * A failed rename changes nothing, so retrying it is safe. An interrupt doesn't end the retries, since the caller's
+ * store would fail over a target that was about to be free; the flag is set again before this returns. Elsewhere it is
+ * a plain [FileSystemIo.atomicRename].
  */
 internal fun FileSystemIo.replace(from: Path, to: Path, sleep: (Long) -> Unit = Thread::sleep) {
     var attempt = 0
@@ -22,13 +24,8 @@ internal fun FileSystemIo.replace(from: Path, to: Path, sleep: (Long) -> Unit = 
             return
         } catch (e: FileSystemException) {
             if (!isWindows || !isTransientlyInUse(e) || attempt == REPLACE_BACKOFF_MILLIS.size) throw e
-            try {
-                sleep(REPLACE_BACKOFF_MILLIS[attempt++])
-            } catch (interrupted: InterruptedException) {
-                Thread.currentThread().interrupt()
-                e.addSuppressed(interrupted)
-                throw e
-            }
+            val millis = REPLACE_BACKOFF_MILLIS[attempt++]
+            uninterruptibly { sleep(millis) }
         }
     }
 }

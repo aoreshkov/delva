@@ -314,6 +314,31 @@ class DescendingSearchTest {
         }
     }
 
+    @Test
+    fun `a cursor warns of an insert that began after the last change was published`() {
+        TestEngines.open(EngineOptions(CreationOptions(fragmentBytes = 256), StoreOptions(encoderBudgetBytes = 4096), log = TestEngines.LOG)).use { store ->
+            repeat(3) { store.insert("""{"k":1}""") }
+            val streaming = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val executor = Executors.newSingleThreadExecutor()
+            try {
+                // Small enough to publish nothing before its commit.
+                val bytes = """{"k":1,"pad":"${"x".repeat(1000)}"}""".toByteArray()
+                val insert = executor.submit(Callable { store.insert(HalfwayStream(bytes) { streaming.countDown(); release.await() }).raw })
+                assertTrue(streaming.await(30, TimeUnit.SECONDS))
+                val query = KeyValueQuery("k", JsonQueryValue.Num(1), limit = 1, order = SearchOrder.DESCENDING)
+                fun warns() = store.search(query).use { result -> result.nextPage()!!.cursor!!.mayMissLateCommits }
+                assertTrue(warns(), "the insert commits above the cursor")
+                release.countDown()
+                insert.get(30, TimeUnit.SECONDS)
+                assertFalse(warns(), "nothing is in flight")
+            } finally {
+                release.countDown()
+                executor.shutdown()
+            }
+        }
+    }
+
     /** Streams [bytes], calling [atHalf] once halfway through. */
     private class HalfwayStream(private val bytes: ByteArray, private val atHalf: () -> Unit) : InputStream() {
         private var position = 0

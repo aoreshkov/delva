@@ -228,6 +228,56 @@ class DupKeyCheckerTest {
     }
 
     @Test
+    fun `a disk that fills up at any point of a spill or a merge leaves no run behind`() {
+        // Enough keys for the runs to be merged.
+        fun addKeys(checker: DupKeyChecker) {
+            checker.openObject(0)
+            checker.beforeFlush(0, ByteArray(0), 0)
+            for (k in 0 until 6_000) {
+                val key = "k$k".toByteArray()
+                assertTrue(checker.addKey(0, key, 0, key.size, ByteArray(0), 0, 0))
+            }
+        }
+
+        /** Runs that fail at the [failAt]th write, or end of writing, counted from 1; [calls] counts them. */
+        class Filling(val failAt: Int) : SpillFiles {
+            val memory = MemorySpillFiles()
+            var calls = 0
+
+            private fun call() {
+                if (++calls == failAt) throw IOException("No space left on device")
+            }
+
+            override fun create(): SpillRun {
+                val run = memory.create()
+                return object : SpillRun by run {
+                    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                        call()
+                        run.write(bytes, offset, length)
+                    }
+
+                    override fun finishWriting() {
+                        call()
+                        run.finishWriting()
+                    }
+                }
+            }
+        }
+
+        val roomy = Filling(0)
+        DupKeyChecker(1024, roomy).also { it.reset(9) }.also(::addKeys).abort()
+        assertTrue(roomy.memory.created - 6_000 / 32 > 0 && roomy.calls > 64 * 2, "${roomy.memory.created} runs, ${roomy.calls} calls: nothing was merged")
+        for (failAt in 1..roomy.calls) {
+            val spill = Filling(failAt)
+            val checker = DupKeyChecker(1024, spill).also { it.reset(9) }
+            assertFailsWith<IOException>("call $failAt") { addKeys(checker) }
+            checker.abort()
+            assertEquals(0, spill.memory.live, "runs left after a failure at call $failAt")
+            assertEquals(0, spill.memory.open, "runs open after a failure at call $failAt")
+        }
+    }
+
+    @Test
     fun `abort deletes every run though one of them fails to`() {
         val memory = MemorySpillFiles()
         var failing = true

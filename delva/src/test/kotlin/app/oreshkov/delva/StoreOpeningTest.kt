@@ -116,6 +116,8 @@ class StoreOpeningTest {
         val e = assertFailsWith<IllegalArgumentException> { JsonStore.open(dir, StoreOptions(encoderBudgetBytes = 8192)) }
         assertTrue("encoderBudgetBytes" in e.message!!, e.message)
         JsonStore.open(dir, StoreOptions(encoderBudgetBytes = 16384)).close()
+        // A secondary encodes nothing, and ignores what concerns writing.
+        JsonStore.openSecondary(dir, StoreOptions(encoderBudgetBytes = 8192)).close()
     }
 
     @Test

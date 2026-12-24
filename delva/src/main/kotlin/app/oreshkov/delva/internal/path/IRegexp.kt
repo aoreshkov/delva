@@ -1,6 +1,7 @@
 package app.oreshkov.delva.internal.path
 
 import app.oreshkov.delva.QueryLimitException
+import java.util.regex.Matcher
 import java.util.regex.Pattern
 import java.util.regex.PatternSyntaxException
 
@@ -14,9 +15,12 @@ import java.util.regex.PatternSyntaxException
  * I-Regexp has no backreferences or lookaround, but a backtracking matcher can still take exponential time on a
  * pattern like `(a*)*b`. Matching therefore reads the subject through a [CharSequence] that counts every character
  * read and throws [QueryLimitException] after [MAX_STEPS]. The JDK's matcher also recurses once per repetition of a
- * group, so `(a|b)*` over a long enough subject runs out of stack: that throws [QueryLimitException] too. Iterations
- * that read no characters escape the step count, so the translation never asks the JDK to run a minimum number of
- * them (see `Translator.quantifier`).
+ * group, so `(a|b)*` over a long enough subject runs out of stack: that throws [QueryLimitException] too.
+ *
+ * What matches the empty string reads no characters, and would escape the count: `(^|^)` forty times over has 2^40
+ * ways to match nothing. So the translation makes every branch that can match the empty string, and every repeated
+ * anchor, read one character first ([TICK]), and never asks the JDK to run a minimum number of iterations that can
+ * read nothing (see `Translator.quantifier`).
  */
 internal object IRegexp {
     /** Characters a match may read, counting each re-read: far above what a pattern that doesn't backtrack needs. */
@@ -24,6 +28,13 @@ internal object IRegexp {
 
     /** How deep groups may nest, as deep as filters in a query ([JsonPathParser.MAX_NESTING]). */
     const val MAX_GROUP_DEPTH: Int = JsonPathParser.MAX_NESTING
+
+    /**
+     * Reads one character wherever it is tried, and always matches, so that [Budget] counts the try. The match sees the
+     * subject as a region of a text one character longer, whose transparent bounds let only this lookahead read past
+     * the subject's end; `^` and `\z` still anchor at the region's bounds.
+     */
+    private const val TICK = "(?=(?s:.))"
 
     /** What [compile] makes of a pattern: [Compiled], or [Invalid] with the reason. */
     sealed interface Result
@@ -35,10 +46,13 @@ internal object IRegexp {
 
     class Compiled(private val pattern: Pattern) : Result {
         /** Whether the whole of [subject] matches (`match`). */
-        fun matches(subject: String): Boolean = bounded { pattern.matcher(Budget(subject)).matches() }
+        fun matches(subject: String): Boolean = bounded { matcher(subject).matches() }
 
         /** Whether a substring of [subject] matches (`search`). */
-        fun find(subject: String): Boolean = bounded { pattern.matcher(Budget(subject)).find() }
+        fun find(subject: String): Boolean = bounded { matcher(subject).find() }
+
+        private fun matcher(subject: String): Matcher =
+            pattern.matcher(Budget(subject)).region(0, subject.length).useTransparentBounds(true)
 
         private inline fun bounded(match: () -> Boolean): Boolean = try {
             match()
@@ -107,18 +121,27 @@ internal object IRegexp {
          * empty string: when each of its pieces can.
          */
         private fun branch(): Boolean {
+            val from = out.length
             var nullable = true
             var quantified = false
             while (true) {
                 val c = peek()
-                if (c == -1 || c == '|'.code || c == ')'.code) return nullable
+                if (c == -1 || c == '|'.code || c == ')'.code) {
+                    if (nullable) out.insert(from, TICK)
+                    return nullable
+                }
                 if (c == '*'.code || c == '+'.code || c == '?'.code || c == '{'.code) {
                     // Reached only when the piece before can't take it: there is none, or it has a quantifier already.
                     if (quantified) invalid("a quantifier can't follow another: I-Regexp has no lazy (*?) or possessive (*+) quantifiers")
                     invalid("'${c.toChar()}' has nothing before it to repeat; a literal '${c.toChar()}' is written \\${c.toChar()}")
                 }
+                val anchor = c == '^'.code || c == '$'.code
+                val atomFrom = out.length
                 val atomNullable = atom()
                 val start = i
+                if (anchor && (peek() == '?'.code || peek() == '*'.code || peek() == '+'.code || peek() == '{'.code)) {
+                    out.insert(atomFrom, "(?:$TICK").append(')')
+                }
                 val pieceNullable = quantifier(atomNullable)
                 quantified = i != start
                 nullable = nullable && pieceNullable
@@ -385,15 +408,15 @@ internal object IRegexp {
         "C", "Cc", "Cf", "Cn", "Co",
     )
 
-    /** The subject of a match, charging one step per character read. */
+    /** The subject of a match and one more character for [TICK], charging one step per character read. */
     private class Budget(private val text: String) : CharSequence {
         private var steps = 0L
 
-        override val length: Int get() = text.length
+        override val length: Int get() = text.length + 1
 
         override fun get(index: Int): Char {
             if (++steps > MAX_STEPS) throw QueryLimitException("a regular expression took more than $MAX_STEPS steps")
-            return text[index]
+            return if (index == text.length) '\u0000' else text[index]
         }
 
         override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = text.subSequence(startIndex, endIndex)

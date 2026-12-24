@@ -8,6 +8,7 @@ import app.oreshkov.delva.internal.hash.Xxh3
 import app.oreshkov.delva.internal.io.FileIo
 import app.oreshkov.delva.internal.io.FileSystemIo
 import app.oreshkov.delva.internal.io.discard
+import java.io.IOException
 import java.nio.file.Path
 import java.util.Arrays
 import java.util.concurrent.ConcurrentSkipListMap
@@ -103,7 +104,12 @@ internal class SegmentHandle(
         try {
             // After a close the store released its directory, so an obsolete file stays for the next open to remove.
             if (!closed) {
-                reader.close()
+                try {
+                    reader.close()
+                } catch (e: IOException) {
+                    // Nothing reads the file anymore, and whoever releases a version has other segments to release.
+                    System.getLogger("app.oreshkov.delva").log(System.Logger.Level.WARNING, "closing $path failed: $e")
+                }
                 if (graveyard != null) io.discard(path, graveyard)
             }
         } finally {
@@ -402,6 +408,7 @@ internal interface FragmentDrops {
  */
 internal object FragmentSegments {
     const val KEY_BYTES: Int = 21
+    private const val MAX_RECORD_BYTES = 1 shl 30
 
     fun key(docId: Long, pre: Long, kind: Int, seq: Int): ByteArray {
         val key = ByteArray(KEY_BYTES)
@@ -427,7 +434,8 @@ internal object FragmentSegments {
         val seq = BigEndian.getInt(k, 17)
         val r = ByteReader(cursor.valueBytes, cursor.valueOffset, cursor.valueLength, source)
         val location = r.readVarLong()
-        val length = r.readVarInt()
+        // Far above any record, and low enough that no sum with it overflows.
+        val length = r.readVarInt(MAX_RECORD_BYTES)
         val payloadOffset = r.readVarInt(length)
         val rawLength = r.readVarInt()
         if (r.remaining != 0 || docId < 0 || pre < 0 || location < 0) throw CorruptionException(source, "fragment-index entry ($docId, $pre, $kind, $seq)")
@@ -456,7 +464,8 @@ internal object FragmentSegments {
 
     /** Every entry of [segment] in key order. */
     fun entries(segment: SegmentReader): Iterator<FragmentEntry> = object : Iterator<FragmentEntry> {
-        private val cursor = segment.cursor()
+        // A merge reads each block once: admitting them would push out those that searches use.
+        private val cursor = segment.cursor(admit = false)
         private var valid = cursor.first()
 
         override fun hasNext(): Boolean = valid

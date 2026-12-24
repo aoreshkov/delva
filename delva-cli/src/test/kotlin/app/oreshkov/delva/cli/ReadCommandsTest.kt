@@ -2,6 +2,8 @@ package app.oreshkov.delva.cli
 
 import app.oreshkov.clikit.ExitStatus
 import app.oreshkov.clikit.Program
+import app.oreshkov.clikit.StdoutState
+import app.oreshkov.clikit.TerminalIo
 import app.oreshkov.clikit.testing.RecordingTerminalIo
 import app.oreshkov.clikit.testing.RunResult
 import app.oreshkov.clikit.testing.record
@@ -250,6 +252,65 @@ class ReadCommandsTest {
         assertEquals("", none.stdout)
         assertContains(none.stderr, "no hits")
         assertEquals(ExitStatus.FAILURE, run("search", "kv", "status", "gone", "-S", "-e").status)
+    }
+
+    @Test
+    fun `--type and --max-bytes narrow and cut a search`() {
+        fun hits(vararg more: String) = run("search", "kv", "name", "ada", "-S", "--mode", "element", "--json", *more)
+        assertEquals(2, hits().stdout.lines().count { it.isNotEmpty() })
+        assertEquals(2, hits("--type", "Customer").stdout.lines().count { it.isNotEmpty() })
+        assertEquals("", hits("--type", "Supplier").stdout)
+
+        val cut = hits("--max-bytes", "1")
+        assertEquals(1, cut.stdout.lines().count { it.isNotEmpty() }, cut.stdout)
+        assertContains(cut.stderr, "more: --after ")
+    }
+
+    /** 2,001 typed objects in one document: three pages of results, the last with one. */
+    private fun manyObjects(): List<String> {
+        val count = 2_001
+        val json = (1..count).joinToString(",", """{"rows":[""", "]}") { """{"row":true,"n":$it}""" }
+        JsonStore.open(store).use { it.blocking().insertAll(listOf(InsertSource(json.byteInputStream(), (0 until count).associate { i -> "$.rows[$i]" to "Row" }))) }
+        val nodes = run("types", "objects", "Row").stdout.lines().filter { it.isNotEmpty() }
+        assertEquals(count, nodes.distinct().size)
+        assertEquals(count, nodes.size)
+        return nodes
+    }
+
+    @Test
+    fun `results of several pages are each printed once, in every form`() {
+        val nodes = manyObjects()
+        val search = arrayOf("search", "kv", "row", "true", "--mode", "element")
+        val json = run(*search, "--json").stdout.lines().filter { it.isNotEmpty() }
+        assertEquals(nodes, json.map { line -> Regex(""""doc":(\d+).*?"node":(\d+)""").find(line)!!.destructured.let { (doc, node) -> "$doc:$node" } })
+        val table = run(*search).stdout
+        assertEquals(nodes, Regex("""\b5:\d+""").findAll(table).map { it.value }.toList())
+    }
+
+    @Test
+    fun `a stdout whose reader left is written no further than the page`() {
+        manyObjects()
+        for (args in listOf(arrayOf("search", "kv", "row", "true", "--mode", "element", "--json"), arrayOf("types", "objects", "Row"))) {
+            val recorder = RecordingTerminalIo()
+            val left = object : TerminalIo by recorder {
+                override fun stdoutState() = StdoutState.ReaderGone
+            }
+            assertEquals(ExitStatus.IO_ERR, program.run(args, left))
+            assertEquals(1_000, recorder.stdout.lines().count { it.isNotEmpty() }, args.joinToString(" "))
+            assertEquals("", recorder.stderr)
+        }
+    }
+
+    @Test
+    fun `a long hit's preview is cut at a whole character`() {
+        // Two-byte characters after keys of one and two bytes: one of the two has a character across the cut.
+        JsonStore.open(store).use { opened ->
+            for (key in listOf("t", "tt")) opened.blocking().insert("""{"$key":"${"Ж".repeat(4_000)}","long":true}""")
+        }
+        val result = program.record("search", "kv", "long", "true", io = RecordingTerminalIo(width = 2_000))
+        assertEquals(ExitStatus.OK, result.status, result.stderr)
+        assertEquals(2, Regex("""Ж{200,256}…""").findAll(result.stdout).count(), result.stdout)
+        assertFalse('\uFFFD' in result.stdout)
     }
 
     @Test

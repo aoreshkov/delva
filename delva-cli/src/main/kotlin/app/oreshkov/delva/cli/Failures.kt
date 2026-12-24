@@ -15,6 +15,7 @@ import app.oreshkov.delva.StoreClosedException
 import app.oreshkov.delva.StoreExistsException
 import app.oreshkov.delva.StoreLockedException
 import app.oreshkov.delva.StoreNotFoundException
+import app.oreshkov.delva.TemporaryFileException
 import app.oreshkov.delva.UnsupportedFormatException
 import app.oreshkov.delva.WriteConflictException
 import java.io.IOException
@@ -42,6 +43,7 @@ internal object Failures {
         ResultTooLargeException::class to ExitStatus.DATA_ERR,
         CorruptionException::class to ExitStatus.IO_ERR,
         EngineFailedException::class to ExitStatus.IO_ERR,
+        TemporaryFileException::class to ExitStatus.IO_ERR,
     )
 
     /**

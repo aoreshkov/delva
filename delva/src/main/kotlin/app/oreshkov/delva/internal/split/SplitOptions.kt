@@ -45,11 +45,11 @@ internal class SplitOptions(
     /** Part directory entries per HEADER record. */
     internal val directoryEntriesPerRecord: Int = maxOf(1, (fragmentBytes - 64) / MAX_DIRECTORY_ENTRY_BYTES)
 
-    /** [base] with key and number lengths capped at [maxAtomBytes]. */
+    /** [base] with keys of up to [maxAtomBytes], whatever [base] says, and number lengths capped at it. */
     fun parseLimits(base: ParseLimits = ParseLimits.DEFAULT): ParseLimits = ParseLimits(
         maxDocumentBytes = base.maxDocumentBytes,
         maxDepth = base.maxDepth,
-        maxKeyBytes = minOf(base.maxKeyBytes, maxAtomBytes),
+        maxKeyBytes = maxAtomBytes,
         maxNumberLength = minOf(base.maxNumberLength, maxAtomBytes),
         maxStringBytes = base.maxStringBytes,
     )
@@ -60,6 +60,14 @@ internal class SplitOptions(
         const val DEFAULT_SORTER_BYTES: Int = 16 * 1024 * 1024
         const val DEFAULT_KEY_ARENA_BYTES: Long = 16L * 1024 * 1024
         const val MIN_FRAGMENT_BYTES: Int = 32
+
+        /**
+         * An element of an array that is a member's value is indexed under the member's key (SPEC.md §15), so a long key
+         * is written once per element. Keys longer than [MAX_FREELY_REPEATED_KEY_BYTES] may be written that way for
+         * [MAX_REPEATED_KEY_BYTES] in all by one document: without a bound, 2 MB of JSON would fill gigabytes of index.
+         */
+        const val MAX_FREELY_REPEATED_KEY_BYTES: Int = 256
+        const val MAX_REPEATED_KEY_BYTES: Long = 256L * 1024 * 1024
         const val MAX_FRAGMENT_BYTES: Int = 16 * 1024 * 1024
 
         /**

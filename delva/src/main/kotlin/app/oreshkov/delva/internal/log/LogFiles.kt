@@ -10,6 +10,8 @@ import app.oreshkov.delva.internal.io.OpenMode
 import app.oreshkov.delva.internal.io.discard
 import app.oreshkov.delva.internal.lsm.SegmentFormat
 import app.oreshkov.delva.internal.term.IndexPolicy
+import java.io.IOException
+import java.nio.channels.ClosedChannelException
 import java.nio.file.Path
 import java.util.Arrays
 import java.util.Locale
@@ -147,7 +149,7 @@ internal class LogFiles(
     /** Creates a new active file and lists it in a new MANIFEST. */
     fun create(control: Boolean, laneId: Int, createdLsn: Long): LogFile = synchronized(lock) {
         check(!closed) { "log files are closed" }
-        val fileNo = nextFileNo++
+        val fileNo = allocateFileNo()
         val path = pathOf(fileNo, control, laneId)
         val io = io.open(path, OpenMode.CREATE_NEW)
         val file = try {
@@ -181,7 +183,11 @@ internal class LogFiles(
     fun writeManifest() = synchronized(lock) { writeManifestLocked() }
 
     /** A new file number for a segment or bitmap file; persisted with the next MANIFEST. */
-    fun allocateFileNo(): Long = synchronized(lock) { nextFileNo++ }
+    fun allocateFileNo(): Long = synchronized(lock) {
+        // Before anything is written: a MANIFEST with a larger number couldn't be read back.
+        if (nextFileNo > MAX_FILE_NO) throw IOException("the store has used all $MAX_FILE_NO file numbers; copy its documents to a new store")
+        nextFileNo++
+    }
 
     /**
      * Replaces the index state and writes a MANIFEST with it: the commit point of a flush. Control files whose records
@@ -245,12 +251,14 @@ internal class LogFiles(
 
     /**
      * Closes and deletes retired lane file [fileNo]; nothing may read it anymore. Returns false when the delete failed:
-     * the file isn't listed, so the next open deletes it.
+     * the file isn't listed, so the next open deletes it. So does it when these files are closed, as the directory may
+     * be another process's by then.
      */
-    fun deleteLaneFile(fileNo: Long): Boolean {
-        val file = synchronized(lock) { retired.remove(fileNo) } ?: return true
+    fun deleteLaneFile(fileNo: Long): Boolean = synchronized(lock) {
+        if (closed) return false
+        val file = retired.remove(fileNo) ?: return true
         closeHandles(fileNo)
-        return io.discard(pathOf(fileNo, false, file.laneId), tmpDir)
+        io.discard(pathOf(fileNo, false, file.laneId), tmpDir)
     }
 
     fun segmentPath(fileNo: Long, indexKind: Int): Path = indexDir.resolve(segmentName(fileNo, indexKind))
@@ -261,12 +269,13 @@ internal class LogFiles(
 
     /**
      * A handle for positional reads of a listed or recovered file; opened on first use and kept until [close]. Opened
-     * for writing too, so it is never a mapping, which an active file would outgrow.
+     * for writing too, so it is never a mapping, which an active file would outgrow. Throws [ClosedChannelException]
+     * once these files are closed, as a read through a handle opened before does.
      */
     override fun reader(fileNo: Long, control: Boolean, laneId: Int): FileIo {
         handles[fileNo]?.let { return it }
         synchronized(lock) {
-            check(!closed) { "log files are closed" }
+            if (closed) throw ClosedChannelException()
             return handles.getOrPut(fileNo) { io.open(pathOf(fileNo, control, laneId), OpenMode.READ_WRITE) }
         }
     }
@@ -274,7 +283,7 @@ internal class LogFiles(
     /** The handle of a lane file known to exist (listed, or retired and not deleted yet), for reads. */
     override fun laneReader(fileNo: Long): FileIo {
         handles[fileNo]?.let { return it }
-        val file = synchronized(lock) { files[fileNo] ?: retired[fileNo] } ?: throw java.io.IOException("log file $fileNo isn't listed")
+        val file = synchronized(lock) { files[fileNo] ?: retired[fileNo] } ?: throw IOException("log file $fileNo isn't listed")
         return reader(fileNo, file.control, file.laneId)
     }
 
@@ -351,7 +360,10 @@ internal class LogFiles(
         const val DICTIONARY_DIR: String = DictionaryFiles.DIR
         const val LOCK_FILE: String = "LOCK"
 
-        /** Largest file number a fragment location can address. */
+        /**
+         * Largest file number a fragment location can address. A name with a larger one isn't a store file's: the
+         * `parse` functions return null for it.
+         */
         const val MAX_FILE_NO: Long = (1L shl 23) - 1
 
         private val CONTROL_NAME = Regex("ctl-(\\d{6,18})\\.log")
@@ -366,12 +378,14 @@ internal class LogFiles(
         }
 
         /** `(fileNo, laneId)` of a control file name (laneId 0), or null. */
-        fun parseControl(name: String): Long? = CONTROL_NAME.matchEntire(name)?.groupValues?.get(1)?.toLongOrNull()
+        fun parseControl(name: String): Long? = CONTROL_NAME.matchEntire(name)?.groupValues?.get(1)?.let(::parseFileNo)
+
+        private fun parseFileNo(digits: String): Long? = digits.toLongOrNull()?.takeIf { it <= MAX_FILE_NO }
 
         /** `fileNo to laneId` of a lane file name, or null. */
         fun parseLane(name: String): Pair<Long, Int>? {
             val m = LANE_NAME.matchEntire(name) ?: return null
-            val fileNo = m.groupValues[3].toLongOrNull() ?: return null
+            val fileNo = parseFileNo(m.groupValues[3]) ?: return null
             val laneId = when (m.groupValues[1]) {
                 "S" -> LogFormat.LANE_SMALL
                 "G" -> LogFormat.LANE_GC
@@ -410,16 +424,16 @@ internal class LogFiles(
                 "vector" -> SegmentFormat.INDEX_VECTOR
                 else -> SegmentFormat.INDEX_TYPE
             }
-            return (m.groupValues[2].toLongOrNull() ?: return null) to kind
+            return (parseFileNo(m.groupValues[2]) ?: return null) to kind
         }
 
         /** `fileNo to kind` of a bitmap file name, or null. */
         fun parseBitmap(name: String): Pair<Long, Int>? {
             val m = BITMAP_NAME.matchEntire(name) ?: return null
-            return (m.groupValues[2].toLongOrNull() ?: return null) to if (m.groupValues[1] == "aborted") BITMAP_ABORTED else BITMAP_DELETED
+            return (parseFileNo(m.groupValues[2]) ?: return null) to if (m.groupValues[1] == "aborted") BITMAP_ABORTED else BITMAP_DELETED
         }
 
-        fun parseTypeDictionary(name: String): Long? = TYPE_DICTIONARY_NAME.matchEntire(name)?.groupValues?.get(1)?.toLongOrNull()
+        fun parseTypeDictionary(name: String): Long? = TYPE_DICTIONARY_NAME.matchEntire(name)?.groupValues?.get(1)?.let(::parseFileNo)
     }
 }
 

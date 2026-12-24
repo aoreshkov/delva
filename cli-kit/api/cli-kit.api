@@ -482,10 +482,6 @@ public final class app/oreshkov/clikit/ParseResult$ConfigurationError : app/ores
 }
 
 public final class app/oreshkov/clikit/ParseResult$Help : app/oreshkov/clikit/ParseResult {
-	public fun <init> (Ljava/util/List;)V
-	public final fun component1 ()Ljava/util/List;
-	public final fun copy (Ljava/util/List;)Lapp/oreshkov/clikit/ParseResult$Help;
-	public static synthetic fun copy$default (Lapp/oreshkov/clikit/ParseResult$Help;Ljava/util/List;ILjava/lang/Object;)Lapp/oreshkov/clikit/ParseResult$Help;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getPath ()Ljava/util/List;
 	public fun hashCode ()I
@@ -569,7 +565,6 @@ public final class app/oreshkov/clikit/Progress {
 }
 
 public final class app/oreshkov/clikit/Progress$Companion {
-	public final fun clearShown ()V
 }
 
 public abstract interface class app/oreshkov/clikit/ReadsStandardInput {

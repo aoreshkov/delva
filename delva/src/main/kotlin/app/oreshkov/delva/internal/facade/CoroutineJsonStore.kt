@@ -50,7 +50,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * The suspending facade of the reads: runs the blocking [reader] on a dispatcher limited to `ioParallelism` threads.
+ * The suspending facade of the reads: runs the blocking [reader] on a dispatcher limited to `ioParallelism` threads, or,
+ * for a call that reads a caller's stream, on another one with the same limit.
  * The only place, with its subclasses and the results' flows ([app.oreshkov.delva.internal.engine.iteratorFlow] and
  * [app.oreshkov.delva.internal.engine.EngineSearchResult.hits]), where the engine meets coroutines.
  *
@@ -60,6 +61,15 @@ import java.nio.file.Path
  */
 internal abstract class CoroutineReadableJsonStore(private val reader: ReadEngine, ioParallelism: Int) : ReadableJsonStore {
     protected val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(ioParallelism, "delva-io")
+
+    /**
+     * Where calls that read a caller's stream run: as many threads again, so that streams with nothing to give, such as
+     * stalled uploads, can't take every thread from the calls that would finish at once.
+     */
+    protected val streamDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(ioParallelism, "delva-streams")
+
+    private fun dispatcherOf(a: CompareOperand, b: CompareOperand): CoroutineDispatcher =
+        if (a is CompareOperand.JsonStream || b is CompareOperand.JsonStream) streamDispatcher else dispatcher
 
     override suspend fun get(key: String): DocId? = withContext(dispatcher) { reader.get(key) }
 
@@ -86,18 +96,18 @@ internal abstract class CoroutineReadableJsonStore(private val reader: ReadEngin
 
     override fun listTypes(): List<TypeInfo> = reader.listTypes()
 
-    override suspend fun isEqual(a: CompareOperand, b: CompareOperand, options: CompareOptions): Boolean = withContext(dispatcher) {
+    override suspend fun isEqual(a: CompareOperand, b: CompareOperand, options: CompareOptions): Boolean = withContext(dispatcherOf(a, b)) {
         val job = coroutineContext[Job]
-        reader.isEqual(cancellable(a, job), cancellable(b, job), options)
+        reader.isEqual(cancellable(a, job), cancellable(b, job), options) { job?.ensureActive() }
     }
 
     override fun diff(a: CompareOperand, b: CompareOperand, options: DiffOptions): Flow<Difference> = flow {
         // flowOn collects in place, in a context that may have no Job, when the collector already runs on the dispatcher.
         val job = currentCoroutineContext()[Job]
-        reader.openDiff(cancellable(a, job), cancellable(b, job), options).use { cursor ->
+        reader.openDiff(cancellable(a, job), cancellable(b, job), options) { job?.ensureActive() }.use { cursor ->
             while (true) emit(cursor.next() ?: break)
         }
-    }.flowOn(dispatcher)
+    }.flowOn(dispatcherOf(a, b))
 
     /** A JSON stream operand whose reads stop once [job] is cancelled; without a job, they never stop. */
     private fun cancellable(operand: CompareOperand, job: Job?): CompareOperand =
@@ -162,7 +172,7 @@ internal abstract class CoroutineReadableJsonStore(private val reader: ReadEngin
  * aborted when it was promoted.
  */
 internal class CoroutineJsonStore(internal val core: Engine, ioParallelism: Int) : CoroutineReadableJsonStore(core, ioParallelism), JsonStore {
-    override suspend fun insert(source: InputStream, types: Map<String, String>): DocId = write { caller ->
+    override suspend fun insert(source: InputStream, types: Map<String, String>): DocId = write(streamDispatcher) { caller ->
         core.insert(CancellableInputStream(source, caller), types)
     }
 
@@ -172,7 +182,7 @@ internal class CoroutineJsonStore(internal val core: Engine, ioParallelism: Int)
 
     override suspend fun insert(json: String, types: Map<String, String>): DocId = write { core.insert(json, types) }
 
-    override suspend fun replace(docIds: Collection<DocId>, source: InputStream, types: Map<String, String>): DocId = write { caller ->
+    override suspend fun replace(docIds: Collection<DocId>, source: InputStream, types: Map<String, String>): DocId = write(streamDispatcher) { caller ->
         core.replace(docIds, CancellableInputStream(source, caller), types)
     }
 
@@ -182,7 +192,7 @@ internal class CoroutineJsonStore(internal val core: Engine, ioParallelism: Int)
 
     override suspend fun replace(docIds: Collection<DocId>, json: String, types: Map<String, String>): DocId = write { core.replace(docIds, json, types) }
 
-    override suspend fun upsert(source: InputStream, types: Map<String, String>): DocId = write { caller ->
+    override suspend fun upsert(source: InputStream, types: Map<String, String>): DocId = write(streamDispatcher) { caller ->
         core.upsert(CancellableInputStream(source, caller), types)
     }
 
@@ -202,21 +212,21 @@ internal class CoroutineJsonStore(internal val core: Engine, ioParallelism: Int)
 
     override suspend fun deleteAll(docIds: Collection<DocId>): Int = write { core.deleteAll(docIds) }
 
-    override suspend fun insertAll(sources: Iterable<InsertSource>): List<InsertOutcome> = write { caller ->
+    override suspend fun insertAll(sources: Iterable<InsertSource>): List<InsertOutcome> = write(streamDispatcher) { caller ->
         core.insertAll(sources.map { InsertSource(CancellableInputStream(it.source, caller), it.types, it.replaces, it.onExistingKey) })
     }
 
     /**
-     * Runs [block] on the dispatcher, as the class comment describes; it gets the caller's job for its input streams,
+     * Runs [block] on [on], as the class comment describes; it gets the caller's job for its input streams,
      * null in a coroutine without a Job, such as `suspend fun main`, which can't be cancelled.
      */
-    private suspend inline fun <T> write(crossinline block: (caller: Job?) -> T): T {
+    private suspend inline fun <T> write(on: CoroutineDispatcher = dispatcher, crossinline block: (caller: Job?) -> T): T {
         val caller = currentCoroutineContext()[Job]
         caller?.ensureActive()
         // Not cancellable once started: withContext discards a committed result when it dispatches back to a
         // cancelled caller, so the outer call must not change the dispatcher, and the inner one can't be cancelled.
         return withContext(NonCancellable) {
-            withContext(dispatcher) {
+            withContext(on) {
                 caller?.ensureActive() // still before anything is written
                 block(caller)
             }

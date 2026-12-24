@@ -28,6 +28,9 @@ internal class HitReader {
             fragments.target = value
         }
 
+    /** Drops the [store], for a reader kept for another search. */
+    fun release() = fragments.release()
+
     private val locator = NodeLocator(fragments)
     private val lookup = DocumentFragments(fragments)
     private val reassembler = Reassembler(lookup)

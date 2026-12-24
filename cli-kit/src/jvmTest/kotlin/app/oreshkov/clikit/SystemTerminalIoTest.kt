@@ -9,6 +9,7 @@ import java.nio.charset.Charset
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * The payload survives the stream it is written to.
@@ -89,6 +90,52 @@ class SystemTerminalIoTest {
         val written = SystemTerminalIo(stdout = Capture(Charsets.UTF_8).stream, stderr = Capture(Charsets.UTF_8).stream)
         written.out("x")
         assertEquals(StdoutState.Written, written.stdoutState())
+    }
+
+    @Test
+    fun `each stream has the charset of what it is on`() {
+        val cp866 = Charset.forName("IBM866")
+        fun charset(interactive: Boolean, onConsole: Boolean, encoding: String? = "IBM866") =
+            SystemTerminalIo.streamCharset(interactive, Charsets.ISO_8859_1, encoding) { onConsole }
+        assertEquals(Charsets.ISO_8859_1, charset(interactive = true, onConsole = true), "the console's, when there is one for all")
+        assertEquals(cp866, charset(interactive = false, onConsole = true), "stderr, say, with only stdout redirected")
+        assertEquals(Charsets.UTF_8, charset(interactive = false, onConsole = false), "a pipe or a file")
+        assertEquals(Charsets.UTF_8, charset(interactive = false, onConsole = true, encoding = "no-such-charset"))
+    }
+
+    @Test
+    fun `the payload stream throws once stdout failed, and the program says why it stopped`() {
+        var room = 100_000
+        val full = object : OutputStream() {
+            override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                room -= len
+                if (room < 0) throw IOException("No space left on device")
+            }
+        }
+        var written = 0
+        val export = CommandSpec("export", "Write without end")
+        val program = Program(
+            export, "export 1",
+            mapOf(
+                export to CommandHandler { context ->
+                    // As a library does that wraps what a stream throws.
+                    try {
+                        while (written < 10_000) context.io.payloadStream().write(ByteArray(1000)).also { written++ }
+                    } catch (e: IOException) {
+                        throw IllegalStateException("export failed", e)
+                    }
+                    ExitStatus.OK
+                },
+            ),
+            translate = { CommandFailure(ExitStatus.SOFTWARE, "never asked") },
+        )
+        val err = Capture(Charsets.UTF_8)
+        val status = program.run(emptyArray(), SystemTerminalIo(interactive = false, stdout = RecordedOutput(full, Charsets.UTF_8), stderr = err.stream))
+        assertEquals(ExitStatus.IO_ERR, status)
+        assertEquals("error: could not write to standard output\n", err.bytes.toString(Charsets.UTF_8))
+        assertTrue(written < 300, "stopped after $written writes")
     }
 
     /** `System.out` after a protocol's own writer on it failed, such as when its client hung up. */

@@ -117,6 +117,8 @@ abstract class CheckPublicKDoc : DefaultTask() {
                             if (visible && doc == null) problems += "${index + 1}: ${entry.groupValues[1]}"
                             if (line.endsWith(";")) enclosing.entriesDone = true
                         }
+                        // The end of those lines, and of all the entries only with a `;`.
+                        line.startsWith(")") || line.startsWith("}") -> if (line.endsWith(";")) enclosing.entriesDone = true
                         else -> enclosing.entriesDone = true
                     }
                     if (!enclosing.entriesDone) {

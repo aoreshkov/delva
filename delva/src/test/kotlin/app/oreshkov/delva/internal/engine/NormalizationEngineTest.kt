@@ -122,6 +122,20 @@ class NormalizationEngineTest {
     }
 
     @Test
+    fun `ignored keys and paths match stored ones in either spelling`() {
+        for ((normalization, matches) in listOf(Normalization.NFC to true, Normalization.NONE to false)) {
+            TestEngines.open(options(normalization)).use { store ->
+                val a = CompareOperand.Stored(app.oreshkov.delva.NodeRef(store.insert("""{"$composedKey":1,"x":0}"""), 0))
+                val b = CompareOperand.Json("""{"$composedKey":2,"x":0}""")
+                assertEquals(matches, store.isEqual(a, b, CompareOptions(ignoreKeys = setOf(decomposedKey))), "$normalization key")
+                assertEquals(matches, store.isEqual(a, b, CompareOptions(ignorePaths = setOf("$['$decomposedKey']"))), "$normalization path")
+                assertEquals(matches, store.diff(a, b, app.oreshkov.delva.DiffOptions(ignoreKeys = setOf(decomposedKey))).isEmpty(), "$normalization diff")
+                assertTrue(store.isEqual(a, b, CompareOptions(ignoreKeys = setOf(composedKey))))
+            }
+        }
+    }
+
+    @Test
     fun `keys that differ only in spelling are duplicates`() {
         TestEngines.open(options(Normalization.NFC)).use { store ->
             val e = assertFailsWith<DocumentRejectedException> {
@@ -148,6 +162,23 @@ class NormalizationEngineTest {
             assertFalse('́' in document, "a combining mark survived a part boundary")
             assertEquals(1, hits(store, "note", text), "the decomposed spelling didn't find the long string")
             assertEquals(1, hits(store, "note", normalized), "the normalized spelling didn't find the long string")
+        }
+    }
+
+    @Test
+    fun `a long string of Hangul letters normalizes to syllables wherever its parts are cut`() {
+        // Each syllable as its letters, or as a syllable without its final letter and that letter.
+        val syllables = (0 until 6_000).map { (0xAC00 + (it * 37) % 11_172).toChar().toString() }
+        val written = syllables.withIndex().joinToString("") { (i, s) ->
+            val index = s[0].code - 0xAC00
+            if (i % 2 == 0 || index % 28 == 0) Normalizer.normalize(s, Normalizer.Form.NFD) else "${(s[0].code - index % 28).toChar()}${(0x11A7 + index % 28).toChar()}"
+        }
+        for (shift in 0..3) {
+            TestEngines.open(options(Normalization.NFC, stringChunkBytes = 1024)).use { store ->
+                val text = "x".repeat(shift)
+                store.insert("""{"all":true,"s":"$text$written"}""".byteInputStream())
+                assertEquals("""{"all":true,"s":"$text${syllables.joinToString("")}"}""", store.documents().values.single())
+            }
         }
     }
 

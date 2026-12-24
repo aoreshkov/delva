@@ -12,6 +12,7 @@ import app.oreshkov.delva.VerifyProgress
 import app.oreshkov.delva.VerifyReport
 import app.oreshkov.delva.internal.bytes.LittleEndian
 import app.oreshkov.delva.internal.compress.CompressionOptions
+import app.oreshkov.delva.internal.compress.DictionaryFiles
 import app.oreshkov.delva.internal.io.FileIo
 import app.oreshkov.delva.internal.io.FileSystemIo
 import app.oreshkov.delva.internal.io.OpenMode
@@ -270,6 +271,41 @@ class VerifyEngineTest {
             assertEquals(kept.toLong(), report.logRecordsChecked, "the records after the hole were read")
         }
         assertTrue(refusedOnOpen(fs, options))
+    }
+
+    @Test
+    fun `a control log cut or zeroed before the last record of the store is reported`() {
+        for (zeroed in listOf(false, true)) {
+            val fs = SimulatedFileSystemIo()
+            Engine.open(dir, options(), fs).use { store ->
+                repeat(8) { store.insert(doc(it)) }
+                assertTrue(store.verify().intact)
+                val control = controlFile(fs)
+                val (starts, end) = records(fs.bytes(control))
+                val from = starts[starts.size - 3]
+                fs.open(control, OpenMode.READ_WRITE).use { if (zeroed) it.write(from.toLong(), ByteArray(end - from), 0, end - from) else it.truncate(from.toLong()) }
+                val issue = store.verify().issues.single { it.kind == VerifyIssueKind.LOG_RECORD }
+                assertTrue(issue.location.endsWith("@$from"), "zeroed=$zeroed: $issue")
+                assertTrue("before the last record" in issue.detail, "$issue")
+            }
+        }
+    }
+
+    @Test
+    fun `a damaged dictionary is reported once, with a store that needs it`() {
+        val fs = SimulatedFileSystemIo()
+        val options = options(compression = TestEngines.compression(2))
+        Engine.open(dir, options, fs).use { store ->
+            repeat(60) { store.insert(doc(it, 6)) }
+            store.flush()
+        }
+        val dictionary = fs.files().first { DictionaryFiles.parseName(it.fileName.toString()) != null }
+        fs.flipBit(dictionary, 20, 3)
+        fs.restart()
+        Engine.open(dir, options, fs).use { store ->
+            val issue = store.verify().issues.single { it.kind == VerifyIssueKind.FILE }
+            assertEquals("${LogFiles.DICTIONARY_DIR}/${dictionary.fileName}", issue.location)
+        }
     }
 
     @Test

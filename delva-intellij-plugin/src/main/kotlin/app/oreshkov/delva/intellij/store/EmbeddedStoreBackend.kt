@@ -1,6 +1,7 @@
 package app.oreshkov.delva.intellij.store
 
 import app.oreshkov.delva.CorruptionException
+import app.oreshkov.delva.CreationOptionsMismatchException
 import app.oreshkov.delva.Cursor
 import app.oreshkov.delva.DelvaException
 import app.oreshkov.delva.DocId
@@ -114,7 +115,13 @@ internal class EmbeddedStoreBackend(
     }
 
     override suspend fun readNode(dir: Path, docId: Long, nodePre: Long, maxChars: Int): String? = reading(dir) { store ->
-        store.select(NodeRef(DocId(docId), nodePre), ROOT).use { result ->
+        val selected = try {
+            store.select(NodeRef(DocId(docId), nodePre), ROOT)
+        } catch (e: IllegalArgumentException) {
+            // A store that was reset gives ids out again, so a hit listed before can be past the end of a new document.
+            throw StoreAccessException(DelvaBundle.message("document.nodeNotFound", docId.toString()), e)
+        }
+        selected.use { result ->
             try {
                 result.iterator().next().readJsonAsString(JsonFormat.PRETTY, maxChars)
             } catch (_: ResultTooLargeException) {
@@ -315,8 +322,7 @@ internal class EmbeddedStoreBackend(
                     check(!closed) { "The backend is closed" }
                     stores[dir] to releases[dir]
                 }
-                if (cached != null) {
-                    cached.refresh()
+                if (cached != null && caughtUp(dir, cached)) {
                     read(cached)
                 } else {
                     // A store just opened has read the newest state already; a refresh costs as much as the open's replay.
@@ -341,6 +347,27 @@ internal class EmbeddedStoreBackend(
                 throw StoreAccessException(DelvaBundle.message("store.io", dir, e.message.orEmpty()), e)
             }
         }
+
+    /**
+     * Has [cached], the open store of [dir], catch up with its writer; false when it no longer can, since another store,
+     * created with other options, is in its place. One that never will again, for that or because its store is gone, is
+     * closed: kept, it would hold on to deleted files, and fail each read of a store created there later.
+     */
+    private suspend fun caughtUp(dir: Path, cached: SecondaryJsonStore): Boolean = try {
+        cached.refresh()
+        true
+    } catch (_: CreationOptionsMismatchException) {
+        drop(dir, cached)
+        false
+    } catch (e: StoreNotFoundException) {
+        drop(dir, cached)
+        throw e
+    }
+
+    private fun drop(dir: Path, store: SecondaryJsonStore) {
+        synchronized(stores) { stores.remove(dir, store) }
+        store.close()
+    }
 
     /**
      * Opens the store in [dir], which had been released [released] times before, and returns the store to read with

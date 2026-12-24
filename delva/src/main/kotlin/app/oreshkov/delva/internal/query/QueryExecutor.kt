@@ -25,9 +25,8 @@ import app.oreshkov.delva.internal.visibility.Visibility
 /**
  * Where a hit's node is: the document root ([wholeDocument]), a [located] node, or an object that a resolved posting
  * locator names at [offset] of fragment `(fragmentPre, fragmentKind)`, not decoded yet. [typeId] is the node's type when
- * the search already knows it (a type filter), else [TYPE_UNKNOWN]. [pathNode] is the node reached from the document
- * root when the search walked there (a JSONPath search), so its parent chain names it; else null. [documentKey] is the
- * document's key when the search read it (a search in key order); else null. Immutable.
+ * the search already knows it (a type filter), else [TYPE_UNKNOWN]. [documentKey] is the document's key when the search
+ * read it (a search in key order); else null. It holds no fragment, as a caller may keep many hits. Immutable.
  */
 internal class HitAddress(
     val docId: Long,
@@ -38,7 +37,6 @@ internal class HitAddress(
     val fragmentKind: Int,
     val offset: Int,
     val typeId: Int = TYPE_UNKNOWN,
-    val pathNode: PathNode? = null,
     val documentKey: String? = null,
 ) {
     companion object {

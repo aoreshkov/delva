@@ -25,6 +25,13 @@ Each version's section becomes the plugin's change notes on JetBrains Marketplac
   read it as HTML before.
 - **Remove Store** closes a store that is still being opened, which before stayed open, holding its files, until the
   project closed.
+- A store deleted and created again with other options is read again, rather than failing until it was removed from the
+  list and added again, and the files of a deleted store are no longer kept open.
+- Opening a hit listed before the store was reset says that the document no longer has it, rather than failing with an
+  internal error.
+- Notifications show a key, a directory or a message with `<` or `&` in it as it is, rather than read it as HTML.
+- Opening a large document twice before it was read shows it in one editor tab, not two.
+- Screen readers hear why a store's documents could not be read.
 
 ## [0.5.0] - 2026-12-06
 

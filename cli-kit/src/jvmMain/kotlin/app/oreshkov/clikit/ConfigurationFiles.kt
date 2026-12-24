@@ -107,6 +107,11 @@ public class ConfigurationFiles internal constructor(
         } catch (e: AccessDeniedException) {
             throw SettingsException("$file can't be read: permission denied", e)
         } catch (e: IOException) {
+            // Not every system says "no such file" for a path that goes through a file, such as /dev/null/demo/config.
+            if (isBelowFile(file)) {
+                if (required) throw SettingsException("$variable names $file, which doesn't exist", e)
+                return emptyList()
+            }
             throw SettingsException("$file can't be read: ${e.message ?: e::class.simpleName}", e)
         }
         if (bytes.size > MAX_BYTES) throw SettingsException("$file is larger than 1 MiB")
@@ -121,6 +126,10 @@ public class ConfigurationFiles internal constructor(
         }
         return parseSettings(text, file.toString())
     }
+
+    /** Whether [file] can't exist because something above it isn't a directory. */
+    private fun isBelowFile(file: Path): Boolean =
+        generateSequence(file.parent) { it.parent }.firstOrNull { Files.exists(it) }?.let { !Files.isDirectory(it) } == true
 
     /** The nearest `<project>/config` from the working directory up, or `null`. */
     private fun nearestProjectFile(project: String): Path? =

@@ -10,7 +10,7 @@ package app.oreshkov.delva
  * - [deletedDocumentCount]: documents deleted over the store's life.
  * - [secondary]: whether the counts are those of a [SecondaryJsonStore], as of its last refresh.
  */
-public class StoreInfo internal constructor(
+public class StoreInfo @DelvaImplementationApi constructor(
     public val approximateDocumentCount: Long,
     public val deletedDocumentCount: Long,
     secondary: Boolean,

@@ -60,6 +60,16 @@ class TypePathsTest {
         }
     }
 
+    @Test
+    fun `each of thousands of paths finds its own node`() {
+        val keys = List(3000) { "k" + (it * 7919L % 3001).toString(36) }
+        // {"items":[{},…],"k…":{},…}: the items are nodes 2 to 3001, the members after them one node each.
+        val json = keys.joinToString(",", """{"items":[${List(3000) { "{}" }.joinToString(",")}],""", "}") { "\"$it\":{}" }
+        val paths = List(3000) { "$.items[$it]" to "I$it" } + keys.map { "$['$it']" to "K$it" }
+        val expected = List(3000) { it + 2L to "I$it" } + keys.mapIndexed { i, k -> i + 3002L to "K$k" }
+        assertEquals(expected.toMap(), split(json, SplitOptions(), paths.toMap()).types.assignments.toMap())
+    }
+
     /** Paths to random existing nodes (objects mostly), plus now and then a path to nothing. */
     private fun randomPaths(root: OValue, random: Random): Map<String, String> {
         val paths = LinkedHashMap<String, String>()

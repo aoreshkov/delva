@@ -1,5 +1,7 @@
 package app.oreshkov.delva.internal.compare
 
+import app.oreshkov.delva.Normalization
+import app.oreshkov.delva.internal.canon.Nfc
 import app.oreshkov.delva.internal.split.TypePaths
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -7,7 +9,8 @@ import java.util.Arrays
 
 /**
  * Validated comparison options: the ignored paths as a trie whose marked nodes are left out, and the ignored
- * keys as sorted UTF-8 byte strings. Immutable.
+ * keys as sorted UTF-8 byte strings. Both are normalized as [normalization] says, like the keys they are compared with.
+ * Immutable.
  */
 internal class CompareSettings(
     val includeTypes: Boolean,
@@ -16,11 +19,14 @@ internal class CompareSettings(
     val maxDifferences: Int,
     val maxValueBytes: Int,
     val verifySkippedSubtrees: Boolean,
+    normalization: Normalization = Normalization.NONE,
 ) {
     /** Marked trie nodes ([TypePaths.typeOf] non-null) are ignored; [TypePaths.NONE] means no path continues. */
-    val paths: TypePaths = TypePaths.compile(ignorePaths.associateWith { IGNORED })
+    val paths: TypePaths = TypePaths.compile(ignorePaths.associateWith { IGNORED }, normalization)
 
-    private val keys: Array<ByteArray> = ignoreKeys.map { utf8(it) }.sortedWith { a, b -> Arrays.compareUnsigned(a, b) }.toTypedArray()
+    private val keys: Array<ByteArray> = ignoreKeys
+        .map { utf8(if (normalization == Normalization.NFC) Nfc.normalize(it, "ignored key") else it) }
+        .sortedWith { a, b -> Arrays.compareUnsigned(a, b) }.toTypedArray()
 
     val hasIgnoredKeys: Boolean get() = keys.isNotEmpty()
 

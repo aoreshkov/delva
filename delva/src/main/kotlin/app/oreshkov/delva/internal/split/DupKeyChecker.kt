@@ -44,12 +44,10 @@ internal class DupKeyChecker(private val arenaBytes: Long, private val spill: Sp
     private var runs = arrayOfNulls<ArrayList<Run>>(16)
 
     private val hash = LongArray(2)
-    private var sortA = LongArray(0)
-    private var sortB = LongArray(0)
     private val ioBuffer = ByteArray(IO_BUFFER_BYTES)
 
-    /** Heap of the hash tables and sort buffers kept for reuse. */
-    val retainedBytes: Long get() = tables.sumOf { (it?.size ?: 0) * 8L } + 8L * (sortA.size + sortB.size) + IO_BUFFER_BYTES
+    /** Heap of the hash tables and the I/O buffer kept for reuse. */
+    val retainedBytes: Long get() = tables.sumOf { (it?.size ?: 0) * 8L } + IO_BUFFER_BYTES
 
     /** Hash tables currently in the arena, in bytes; never more than the arena. */
     val arenaUsedBytes: Long get() = arenaUsed
@@ -245,27 +243,25 @@ internal class DupKeyChecker(private val arenaBytes: Long, private val spill: Sp
     }
 
     /**
-     * Sorts the table's hashes (unsigned, high then low), writes them as a run and empties the table. Returns false
-     * when merging the object's runs found a repeated key.
+     * Sorts the table's hashes (unsigned, high then low), writes them as a run and empties the table. A table is at most
+     * half full, so its own array holds the hashes packed and the merge sort's second copy. Returns false when merging
+     * the object's runs found a repeated key.
      */
     private fun spillTable(depth: Int): Boolean {
         val table = tables[depth]!!
         val n = tableUsed[depth]
-        if (sortA.size < 2 * n) {
-            sortA = LongArray(2 * n)
-            sortB = LongArray(2 * n)
-        }
+        check(4 * n <= table.size) { "a table of ${table.size / 2} slots holds $n hashes" }
         var k = 0
         for (s in 0 until table.size / 2) {
             val l = table[2 * s]
             val h = table[2 * s + 1]
             if (l == 0L && h == 0L) continue
-            sortA[2 * k] = h
-            sortA[2 * k + 1] = l
+            table[2 * k] = h
+            table[2 * k + 1] = l
             k++
         }
         check(k == n)
-        val sorted = sortPairs(n)
+        val sorted = sortPairs(table, n)
         val run = spill.create()
         try {
             var used = 0
@@ -274,8 +270,8 @@ internal class DupKeyChecker(private val arenaBytes: Long, private val spill: Sp
                     run.write(ioBuffer, 0, used)
                     used = 0
                 }
-                BigEndian.putLong(ioBuffer, used, sorted[2 * i])
-                BigEndian.putLong(ioBuffer, used + 8, sorted[2 * i + 1])
+                BigEndian.putLong(ioBuffer, used, table[sorted + 2 * i])
+                BigEndian.putLong(ioBuffer, used + 8, table[sorted + 2 * i + 1])
                 used += 16
             }
             run.write(ioBuffer, 0, used)
@@ -316,10 +312,13 @@ internal class DupKeyChecker(private val arenaBytes: Long, private val spill: Sp
         return true
     }
 
-    /** Bottom-up merge sort of `n` (high, low) pairs in [sortA]; returns the array that holds the result. */
-    private fun sortPairs(n: Int): LongArray {
-        var src = sortA
-        var dst = sortB
+    /**
+     * Bottom-up merge sort of the [n] (high, low) pairs at the start of [a], whose second half it writes over; returns
+     * where in [a] the result starts.
+     */
+    private fun sortPairs(a: LongArray, n: Int): Int {
+        var src = 0
+        var dst = a.size / 2
         var width = 1
         while (width < n) {
             var lo = 0
@@ -330,15 +329,15 @@ internal class DupKeyChecker(private val arenaBytes: Long, private val spill: Sp
                 var j = mid
                 var k = lo
                 while (i < mid && j < hi) {
-                    if (comparePair(src[2 * i], src[2 * i + 1], src[2 * j], src[2 * j + 1]) <= 0) {
-                        dst[2 * k] = src[2 * i]; dst[2 * k + 1] = src[2 * i + 1]; i++
+                    if (comparePair(a[src + 2 * i], a[src + 2 * i + 1], a[src + 2 * j], a[src + 2 * j + 1]) <= 0) {
+                        a[dst + 2 * k] = a[src + 2 * i]; a[dst + 2 * k + 1] = a[src + 2 * i + 1]; i++
                     } else {
-                        dst[2 * k] = src[2 * j]; dst[2 * k + 1] = src[2 * j + 1]; j++
+                        a[dst + 2 * k] = a[src + 2 * j]; a[dst + 2 * k + 1] = a[src + 2 * j + 1]; j++
                     }
                     k++
                 }
-                while (i < mid) { dst[2 * k] = src[2 * i]; dst[2 * k + 1] = src[2 * i + 1]; i++; k++ }
-                while (j < hi) { dst[2 * k] = src[2 * j]; dst[2 * k + 1] = src[2 * j + 1]; j++; k++ }
+                while (i < mid) { a[dst + 2 * k] = a[src + 2 * i]; a[dst + 2 * k + 1] = a[src + 2 * i + 1]; i++; k++ }
+                while (j < hi) { a[dst + 2 * k] = a[src + 2 * j]; a[dst + 2 * k + 1] = a[src + 2 * j + 1]; j++; k++ }
                 lo = hi
             }
             val t = src

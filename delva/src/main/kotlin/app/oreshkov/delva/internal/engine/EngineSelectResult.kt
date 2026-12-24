@@ -8,13 +8,14 @@ import app.oreshkov.delva.SelectedNode
 import app.oreshkov.delva.internal.lsm.Version
 import app.oreshkov.delva.internal.query.HitAddress
 import app.oreshkov.delva.internal.query.NodeStream
+import app.oreshkov.delva.internal.query.PathEvaluator
 import app.oreshkov.delva.internal.query.PathNode
 import app.oreshkov.delva.internal.store.FragmentStore
 import java.io.OutputStream
 import kotlinx.coroutines.flow.Flow
 
 /**
- * The nodelist of one JSONPath query over one stored value ([stream]), read from one [Snapshot]. It pins an index
+ * The nodelist of one JSONPath query over one stored value ([stream], which [evaluator] made), read from one [Snapshot]. It pins an index
  * [Version] until it's closed, like a search result, and is released with a warning when it's garbage collected
  * without being closed. Not thread-safe.
  */
@@ -24,6 +25,7 @@ internal class EngineSelectResult(
     snapshot: Snapshot,
     version: Version,
     internal val fragments: FragmentStore,
+    private val evaluator: PathEvaluator,
     private val stream: NodeStream,
 ) : SelectResult {
     override val snapshotLsn: Long = snapshot.lsn
@@ -54,7 +56,7 @@ internal class EngineSelectResult(
         }
     }
 
-    override val nodes: Flow<SelectedNode> get() = iteratorFlow(::iterator)
+    override val nodes: Flow<SelectedNode> get() = iteratorFlow({ evaluator.checkpoint = it }, ::iterator)
 
     override fun close() {
         if (closed) return

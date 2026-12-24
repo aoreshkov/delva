@@ -8,7 +8,6 @@ import app.oreshkov.delva.intellij.store.VerifyResult
 import app.oreshkov.delva.intellij.store.VerifyStep
 import app.oreshkov.delva.intellij.ui.StoreExplorerPanel
 import com.intellij.notification.NotificationAction
-import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -139,15 +138,13 @@ private fun namesDocument(detail: String, docId: Long): Boolean = Regex("""\bdoc
 
 private fun notifyVerified(project: Project, dir: Path, result: VerifyResult) {
     val name = (dir.fileName ?: dir).toString()
-    val group = NotificationGroupManager.getInstance().getNotificationGroup("Delva")
     if (result.problems.isEmpty()) {
         val bytes = StringUtil.formatFileSize(result.bytesChecked)
-        group.createNotification(DelvaBundle.message("verify.intact", name, result.filesChecked, bytes), NotificationType.INFORMATION)
-            .notify(project)
+        notify(project, DelvaBundle.message("verify.intact", name, result.filesChecked, bytes), NotificationType.INFORMATION)
         return
     }
     val content = DelvaBundle.message("verify.damaged", name, result.problems.size, result.damagedDocuments.size)
-    group.createNotification(content, NotificationType.ERROR)
+    notification(content, NotificationType.ERROR)
         .addAction(NotificationAction.createSimple(DelvaBundle.message("verify.showReport")) {
             val file = LightVirtualFile(DelvaBundle.message("verify.report.name", name), PlainTextFileType.INSTANCE, verifyReport(dir, result))
             file.isWritable = false

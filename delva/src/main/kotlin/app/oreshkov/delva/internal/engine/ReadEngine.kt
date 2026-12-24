@@ -65,6 +65,7 @@ import app.oreshkov.delva.internal.query.PathPlanner
 import app.oreshkov.delva.internal.query.PathSearch
 import app.oreshkov.delva.internal.query.QueryExecutor
 import app.oreshkov.delva.internal.query.QueryTerm
+import app.oreshkov.delva.internal.query.Requirement
 import app.oreshkov.delva.internal.query.StoredDocument
 import app.oreshkov.delva.internal.query.SplitVectorSearch
 import app.oreshkov.delva.internal.query.TopK
@@ -188,23 +189,22 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
             // Where the candidates start; the search seeks on from there.
             val maxDocId = snapshot.visibility.maxAllocatedDocId
             val from = if (descending) (if (afterDocId < 0) maxDocId else minOf(afterDocId, maxDocId)) else maxOf(afterDocId, 0)
-            val terms = HashMap<String, Candidates.TermDocs>()
             val scan = { Candidates.Scan(fragments, snapshot.visibility, from, descending) }
             val candidates = try {
-                if (requirement == null) scan() else Candidates.of(requirement, version, from, descending, terms, scan.takeIf { query.scan == ScanPolicy.ALLOW_SCAN }, options.maxRangeDocuments)
+                if (requirement == null) scan() else Candidates.of(requirement, version, from, descending, scan.takeIf { query.scan == ScanPolicy.ALLOW_SCAN }, options.maxRangeDocuments)
             } catch (e: Candidates.RangeTooWide) {
                 throw QueryRejectedException(
                     QueryRejectedException.Reason.RANGE_TOO_WIDE,
-                    "the range ${e.range.text} of ${query.path} matches more than ${options.maxRangeDocuments} documents",
+                    e.describe(query.path.toString(), options.maxRangeDocuments),
                     query.path.toString(),
                 )
             }
-            val anchorTerms = anchor?.terms?.map { t -> terms.getOrPut(Candidates.key(t.term.term)) { Candidates.TermDocs(version, t.term.term, from, descending) } }.orEmpty()
-            val anchorKeys = anchor?.terms?.mapTo(HashSet()) { Candidates.key(it.term.term) }.orEmpty()
-            val rootTermDocs = rootTerms.distinctBy { Candidates.key(it.term.term) }.map { t ->
-                val key = Candidates.key(t.term.term)
-                if (key in anchorKeys) Candidates.TermDocs(version, t.term.term, from, descending) else terms.getOrPut(key) { Candidates.TermDocs(version, t.term.term, from, descending) }
+            // Sources of their own: the candidates' may already be past a document when it is read.
+            val sourcesOf = { terms: List<Requirement.Term> ->
+                terms.distinctBy { Candidates.key(it.term.term) }.map { Candidates.TermDocs(version, it.term.term, from, descending) }
             }
+            val anchorTerms = sourcesOf(anchor?.terms.orEmpty())
+            val rootTermDocs = sourcesOf(rootTerms)
             val search = PathSearch(
                 fragments, path, candidates, query.mode, query.nested, snapshot.visibility,
                 afterDocId = afterDocId,
@@ -212,6 +212,7 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
                 types = types,
                 typeFilter = typeFilter(type, version),
                 compareCacheBytes = options.compareCacheBytes,
+                maxFilterVisits = options.maxFilterVisits,
                 anchor = anchor,
                 anchorTerms = anchorTerms,
                 bufferHits = options.descendingBufferHits,
@@ -287,7 +288,7 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
             } catch (e: Candidates.RangeTooWide) {
                 throw QueryRejectedException(
                     QueryRejectedException.Reason.RANGE_TOO_WIDE,
-                    "the range ${e.range.text} of the document filter ${query.documentFilter} matches more than ${options.maxRangeDocuments} documents",
+                    e.describe("the document filter ${query.documentFilter}", options.maxRangeDocuments),
                     query.documentFilter.toString(),
                 )
             }
@@ -298,7 +299,7 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
                     (rootTermDocs.isEmpty() || rootTermDocs.any { it.openContainers(docId) && it.nextContainer() == 0L }) && run {
                         val doc = StoredDocument(fragments, docId)
                         val root = doc.node(0)
-                        PathEvaluator(doc, root, options.compareCacheBytes).test(expr, root)
+                        PathEvaluator(doc, root, options.compareCacheBytes, options.maxFilterVisits).test(expr, root)
                     }
                 }
             }
@@ -422,8 +423,8 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
             val fragments = fragmentsOf(version)
             val doc = StoredDocument(fragments, node.docId.raw)
             val root = doc.node(start)
-            val stream = PathEvaluator(doc, root, options.compareCacheBytes).nodes(query, root)
-            EngineSelectResult(this, node.docId.raw, snapshot, version, fragments, stream)
+            val evaluator = PathEvaluator(doc, root, options.compareCacheBytes, options.maxFilterVisits)
+            EngineSelectResult(this, node.docId.raw, snapshot, version, fragments, evaluator, evaluator.nodes(query, root))
         }
     }
 
@@ -599,22 +600,28 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
 
     // ---- compare --------------------------------------------------------------------------------------------------
 
-    override fun isEqual(a: CompareOperand, b: CompareOperand, options: CompareOptions): Boolean {
+    override fun isEqual(a: CompareOperand, b: CompareOperand, options: CompareOptions): Boolean = isEqual(a, b, options) {}
+
+    /** [checkpoint] runs every few values compared and may throw to end the comparison. */
+    fun isEqual(a: CompareOperand, b: CompareOperand, options: CompareOptions, checkpoint: () -> Unit): Boolean {
         checkUsable()
         return withView { snapshot, version ->
-            openComparison(a, b, options.settings, snapshot, version).use { it.isEqual() }
+            openComparison(a, b, options.settings(creationOptions.normalization), snapshot, version, checkpoint).use { it.isEqual() }
         }
     }
 
     override fun diff(a: CompareOperand, b: CompareOperand, options: DiffOptions): List<Difference> =
         openDiff(a, b, options).use { cursor -> generateSequence { cursor.next() }.toList() }
 
-    /** A diff read difference by difference from one snapshot; close it to release the snapshot's files. */
-    fun openDiff(a: CompareOperand, b: CompareOperand, options: DiffOptions): DiffCursor {
+    /**
+     * A diff read difference by difference from one snapshot; close it to release the snapshot's files. [checkpoint]
+     * runs every few values compared and may throw to end the diff.
+     */
+    fun openDiff(a: CompareOperand, b: CompareOperand, options: DiffOptions, checkpoint: () -> Unit = {}): DiffCursor {
         checkUsable()
         val (snapshot, version) = openView()
         try {
-            return DiffCursor(openComparison(a, b, options.settings, snapshot, version), version)
+            return DiffCursor(openComparison(a, b, options.settings(creationOptions.normalization), snapshot, version, checkpoint), version)
         } catch (t: Throwable) {
             version.release()
             throw t
@@ -622,7 +629,9 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
     }
 
     /** The two sides of a comparison, checked and, for values given as JSON, split into temporary fragments. */
-    private fun openComparison(a: CompareOperand, b: CompareOperand, settings: CompareSettings, snapshot: Snapshot, version: Version): OpenComparison {
+    private fun openComparison(
+        a: CompareOperand, b: CompareOperand, settings: CompareSettings, snapshot: Snapshot, version: Version, checkpoint: () -> Unit,
+    ): OpenComparison {
         val resources = ArrayList<AutoCloseable>(2)
         try {
             val nodes = NodeCheck(snapshot, version)
@@ -633,7 +642,7 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
             val left = compareSide(a, nodes, types, resources)
             val right = compareSide(b, nodes, types, resources)
             val dictionary = dictionaryOf(version)
-            return OpenComparison(Comparison(left, right, settings) { nameOf(dictionary, it) }, resources)
+            return OpenComparison(Comparison(left, right, settings, checkpoint) { nameOf(dictionary, it) }, resources)
         } catch (t: Throwable) {
             for (r in resources) runCatching { r.close() }.exceptionOrNull()?.let { t.addSuppressed(it) }
             throw t
@@ -752,6 +761,13 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
         }
     }
 
+    /**
+     * The largest docId of an insert that started before now and isn't in [snapshot], or -1 when there's none: a
+     * search of [snapshot] resumed later may have to say that it missed that document. A view that learns of inserts
+     * from the log knows those of its snapshot only.
+     */
+    internal open fun inFlightCeiling(snapshot: Snapshot): Long = snapshot.visibility.inFlightCeiling
+
     fun <T> withHitReader(store: FragmentStore, block: (HitReader) -> T): T {
         val reader = hitReaders.poll() ?: HitReader()
         reader.store = store
@@ -759,13 +775,16 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
         try {
             return block(reader).also { reusable = true }
         } finally {
-            if (reusable) hitReaders.offer(reader)
+            // An idle reader must not keep a closed search's version reachable, with its memtables.
+            reader.release()
+            if (reusable && hitReaders.size < MAX_POOLED_HIT_READERS) hitReaders.offer(reader)
         }
     }
 
     private companion object {
         /** Pooled literal parsers at most, and the most heap one may keep to be pooled. */
         const val MAX_POOLED_PARSERS = 64
+        const val MAX_POOLED_HIT_READERS = 64
         const val MAX_POOLED_PARSER_BYTES = 1L shl 20
     }
 }

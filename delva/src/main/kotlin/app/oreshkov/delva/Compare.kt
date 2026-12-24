@@ -40,10 +40,24 @@ public sealed interface CompareOperand {
  */
 public class CompareOptions(
     public val includeTypes: Boolean = false,
-    public val ignoreKeys: Set<String> = emptySet(),
-    public val ignorePaths: Set<String> = emptySet(),
+    ignoreKeys: Set<String> = emptySet(),
+    ignorePaths: Set<String> = emptySet(),
 ) {
-    internal val settings = CompareSettings(includeTypes, ignoreKeys, ignorePaths, maxDifferences = 1, maxValueBytes = 0, verifySkippedSubtrees = true)
+    /** Object members with one of these keys are left out at every depth. */
+    public val ignoreKeys: Set<String> = immutableCopy(ignoreKeys)
+
+    /** Values at these paths are left out, with everything inside them. */
+    public val ignorePaths: Set<String> = immutableCopy(ignorePaths)
+
+    // Compiled here, so that invalid options fail when they are made and not when they are used.
+    private val settings = compile(Normalization.NONE)
+    private val nfcSettings by lazy(LazyThreadSafetyMode.PUBLICATION) { compile(Normalization.NFC) }
+
+    private fun compile(normalization: Normalization) =
+        CompareSettings(includeTypes, ignoreKeys, ignorePaths, maxDifferences = 1, maxValueBytes = 0, verifySkippedSubtrees = true, normalization)
+
+    /** These options for a store that normalizes as [normalization] says, whose stored keys are normalized. */
+    internal fun settings(normalization: Normalization): CompareSettings = if (normalization == Normalization.NFC) nfcSettings else settings
 
     /** These options with the given ones changed; the result is validated like a new instance. */
     public fun copy(
@@ -73,8 +87,8 @@ public class CompareOptions(
  */
 public class DiffOptions(
     public val includeTypes: Boolean = false,
-    public val ignoreKeys: Set<String> = emptySet(),
-    public val ignorePaths: Set<String> = emptySet(),
+    ignoreKeys: Set<String> = emptySet(),
+    ignorePaths: Set<String> = emptySet(),
     public val maxDifferences: Int = 1000,
     public val maxValueBytes: Int = 1024,
     public val verifySkippedSubtrees: Boolean = false,
@@ -84,7 +98,21 @@ public class DiffOptions(
         require(maxValueBytes >= 0) { "maxValueBytes must not be negative, was $maxValueBytes" }
     }
 
-    internal val settings = CompareSettings(includeTypes, ignoreKeys, ignorePaths, maxDifferences, maxValueBytes, verifySkippedSubtrees)
+    /** Object members with one of these keys are left out at every depth. */
+    public val ignoreKeys: Set<String> = immutableCopy(ignoreKeys)
+
+    /** Values at these paths are left out, with everything inside them. */
+    public val ignorePaths: Set<String> = immutableCopy(ignorePaths)
+
+    // Compiled here, so that invalid options fail when they are made and not when they are used.
+    private val settings = compile(Normalization.NONE)
+    private val nfcSettings by lazy(LazyThreadSafetyMode.PUBLICATION) { compile(Normalization.NFC) }
+
+    private fun compile(normalization: Normalization) =
+        CompareSettings(includeTypes, ignoreKeys, ignorePaths, maxDifferences, maxValueBytes, verifySkippedSubtrees, normalization)
+
+    /** These options for a store that normalizes as [normalization] says, whose stored keys are normalized. */
+    internal fun settings(normalization: Normalization): CompareSettings = if (normalization == Normalization.NFC) nfcSettings else settings
 
     /** These options with the given ones changed; the result is validated like a new instance. */
     public fun copy(
@@ -132,7 +160,7 @@ public enum class DifferenceKind {
  * SPEC.md §9.3, `$` being the compared values), what [kind] of difference, and the values involved: [left] is null for
  * [DifferenceKind.ADDED], [right] for [DifferenceKind.REMOVED].
  */
-public class Difference internal constructor(
+public class Difference @DelvaImplementationApi constructor(
     public val path: String,
     public val kind: DifferenceKind,
     public val left: DiffValue?,
@@ -147,7 +175,7 @@ public class Difference internal constructor(
 }
 
 /** A value a [Difference] involves. */
-public class DiffValue internal constructor(
+public class DiffValue @DelvaImplementationApi constructor(
     /** The stored node, or null for a value given as JSON. */
     public val node: NodeRef?,
     /** The value as JSON (SPEC.md §5), cut to its first `maxValueBytes` bytes on a character boundary when [truncated]. */

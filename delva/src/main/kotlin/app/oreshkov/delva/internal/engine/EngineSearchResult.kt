@@ -23,11 +23,7 @@ import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.lang.ref.Cleaner
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
 
 /**
  * A search over one [Snapshot]: pages are cut by `limit` and the byte budget, with one hit of
@@ -56,9 +52,9 @@ internal class EngineSearchResult(
 ) : SearchResult {
     override val snapshotLsn: Long = snapshot.lsn
     private val lateCommitBound: Long = when {
-        keyOrder -> if (snapshot.visibility.inFlightCount > 0) 1 else 0
+        keyOrder -> if (engine.inFlightCeiling(snapshot) >= 0) 1 else 0
         order == SearchOrder.ASCENDING -> snapshot.visibility.inFlightFloor
-        else -> snapshot.visibility.inFlightCeiling
+        else -> engine.inFlightCeiling(snapshot)
     }
 
     internal val executor: QueryExecutor get() = source as QueryExecutor
@@ -107,16 +103,7 @@ internal class EngineSearchResult(
         override fun next(): SearchHit = take() ?: throw NoSuchElementException()
     }
 
-    override val hits: Flow<SearchHit> get() = flow {
-        // Null in a coroutine without a Job, such as `suspend fun main`, which can't be cancelled.
-        val collector = currentCoroutineContext()[Job]
-        source.checkpoint = { collector?.ensureActive() }
-        try {
-            for (hit in iterator()) emit(hit)
-        } finally {
-            source.checkpoint = {}
-        }
-    }
+    override val hits: Flow<SearchHit> get() = iteratorFlow({ source.checkpoint = it }, ::iterator)
 
     override fun close() {
         closed = true
@@ -210,7 +197,6 @@ internal class EngineSearchHit(private val engine: ReadEngine, private val resul
             result.checkReadable()
             val path = when {
                 address.wholeDocument || address.pre == 0L -> "$"
-                address.pathNode != null -> address.pathNode.normalizedPath()
                 else -> StoredDocument(result.fragments, address.docId).nodeWithPath(address.pre).normalizedPath()
             }
             normalizedPath = path
@@ -261,8 +247,11 @@ internal class VersionPin(private val version: Version) : Runnable {
     }
 }
 
-/** Collects UTF-8 bytes and fails once they decode to more than [maxChars] UTF-16 characters. */
-internal class CharLimitedOutput(private val maxChars: Int) : OutputStream() {
+/**
+ * Collects UTF-8 bytes and fails once they decode to more than [maxChars] UTF-16 characters, or no longer fit in one
+ * array ([maxBytes]): a character takes up to 3 bytes.
+ */
+internal class CharLimitedOutput(private val maxChars: Int, private val maxBytes: Int = MAX_ARRAY_BYTES) : OutputStream() {
     private val bytes = ByteArrayOutputStream()
     private var chars = 0L
 
@@ -273,9 +262,14 @@ internal class CharLimitedOutput(private val maxChars: Int) : OutputStream() {
             val v = b[i].toInt() and 0xFF
             if (v and 0xC0 != 0x80) chars += if (v >= 0xF0) 2 else 1
         }
-        if (chars > maxChars) throw ResultTooLargeException(maxChars)
+        if (chars > maxChars || len > maxBytes - bytes.size()) throw ResultTooLargeException(maxChars)
         bytes.write(b, off, len)
     }
 
     fun text(): String = bytes.toString(Charsets.UTF_8)
+
+    private companion object {
+        /** The longest array a JVM is sure to allocate. */
+        const val MAX_ARRAY_BYTES = Int.MAX_VALUE - 8
+    }
 }

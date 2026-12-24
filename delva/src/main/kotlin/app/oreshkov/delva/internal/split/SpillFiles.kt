@@ -1,5 +1,6 @@
 package app.oreshkov.delva.internal.split
 
+import app.oreshkov.delva.TemporaryFileException
 import app.oreshkov.delva.internal.io.FileIo
 import app.oreshkov.delva.internal.io.FileSystemIo
 import app.oreshkov.delva.internal.io.OpenMode
@@ -113,6 +114,16 @@ internal class MemorySpillFiles : SpillFiles {
 }
 
 /**
+ * Runs [block], which works on the temporary file [path]. What fails there isn't the caller's input stream, whose
+ * [IOException]s reach the caller as they are, nor the store's data, whose failure stops the store.
+ */
+internal inline fun <T> temporaryFile(path: Path, block: () -> T): T = try {
+    block()
+} catch (e: IOException) {
+    throw TemporaryFileException(path, e)
+}
+
+/**
  * Runs as files in [directory] (the store's `tmp/`), deleted when the run is deleted; names are unique within this
  * instance. A run's file is closed between writing and reading, and after its end is read, so the handles open at
  * once are the runs being written or merged. Leftovers after a crash are removed when the store opens.
@@ -121,14 +132,14 @@ internal class FileSystemSpillFiles(private val io: FileSystemIo, private val di
     private val counter = AtomicLong()
 
     override fun create(): SpillRun {
-        io.createDirectories(directory)
         var path: Path
-        var created: FileIo
         while (true) {
             path = directory.resolve("dupkeys-${System.identityHashCode(this)}-${counter.incrementAndGet()}.spill")
-            if (io.exists(path)) continue
-            created = io.open(path, OpenMode.CREATE_NEW)
-            break
+            if (!io.exists(path)) break
+        }
+        val created = temporaryFile(path) {
+            io.createDirectories(directory)
+            io.open(path, OpenMode.CREATE_NEW)
         }
         return object : SpillRun {
             private var file: FileIo? = created
@@ -137,19 +148,21 @@ internal class FileSystemSpillFiles(private val io: FileSystemIo, private val di
             private var deleted = false
 
             override fun write(bytes: ByteArray, offset: Int, length: Int) {
-                file!!.write(position, bytes, offset, length)
+                temporaryFile(path) { file!!.write(position, bytes, offset, length) }
                 position += length
             }
 
             override fun finishWriting() {
                 position = 0
-                closeFile()
+                temporaryFile(path) { closeFile() }
             }
 
             override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
                 if (ended || deleted) return -1
-                val open = file ?: io.open(path, OpenMode.READ).also { file = it }
-                val n = open.read(position, bytes, offset, length)
+                val n = temporaryFile(path) {
+                    val open = file ?: io.open(path, OpenMode.READ).also { file = it }
+                    open.read(position, bytes, offset, length)
+                }
                 if (n <= 0) {
                     ended = true
                     closeFile()

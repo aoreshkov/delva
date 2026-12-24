@@ -108,7 +108,7 @@ public class Progress(
          * Clears the progress line on screen, if any, and keeps every progress line off the screen from then on: what
          * an interrupt does before the process ends.
          */
-        public fun clearShown() {
+        internal fun clearShown() {
             withLock(LOCK) {
                 interrupted = true
                 shown?.erase()

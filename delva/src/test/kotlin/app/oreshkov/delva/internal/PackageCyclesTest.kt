@@ -2,11 +2,15 @@ package app.oreshkov.delva.internal
 
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.createParentDirectories
+import kotlin.io.path.createTempDirectory
 import kotlin.io.path.isDirectory
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.io.path.readLines
+import kotlin.io.path.writeText
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -19,7 +23,7 @@ class PackageCyclesTest {
 
     @Test
     fun `internal packages have no import cycles`() {
-        val graph = graph()
+        val graph = graph(root)
         assertTrue(graph.size > 10, "found the packages: ${graph.keys}")
         val cycles = components(graph.mapValues { (_, edges) -> edges.keys }).filter { it.size > 1 }
         if (cycles.isEmpty()) return
@@ -34,16 +38,35 @@ class PackageCyclesTest {
         )
     }
 
-    /** Each package's imports of other internal packages: the package imported, and the names imported from it. */
-    private fun graph(): Map<String, Map<String, Set<String>>> =
+    @Test
+    fun `a name written out in full is a dependency as an import is`() {
+        val sources = createTempDirectory("delva-packages")
+        try {
+            fun file(name: String, code: String) = sources.resolve(name).createParentDirectories().writeText(code)
+            file("a/A.kt", "package app.oreshkov.delva.internal.a\n\nimport app.oreshkov.delva.internal.b.B\n\nclass A(val b: B)\n")
+            file("b/B.kt", "package app.oreshkov.delva.internal.b\n\nclass B {\n    fun a() = app.oreshkov.delva.internal.a.A(this)\n}\n")
+            file("c/C.kt", "package app.oreshkov.delva.internal.c\n\n/**\n * Like [app.oreshkov.delva.internal.a.A].\n */\nclass C // app.oreshkov.delva.internal.a.A\n")
+            val graph = graph(sources)
+            assertEquals(mapOf("a" to setOf("b"), "b" to setOf("a"), "c" to setOf()), graph.mapValues { (_, edges) -> edges.keys })
+            assertEquals(listOf(setOf("a", "b")), components(graph.mapValues { (_, edges) -> edges.keys }).filter { it.size > 1 })
+        } finally {
+            sources.toFile().deleteRecursively()
+        }
+    }
+
+    /** What each package under [root] names of other internal packages, imported or in full: the package, and the names. */
+    private fun graph(root: Path): Map<String, Map<String, Set<String>>> =
         root.listDirectoryEntries().filter { it.isDirectory() }.associate { dir ->
             val edges = mutableMapOf<String, MutableSet<String>>()
             Files.walk(dir).use { files ->
                 files.filter { it.name.endsWith(".kt") }.forEach { file ->
                     for (line in file.readLines()) {
-                        val match = import.matchEntire(line.trim()) ?: continue
-                        val (to, name) = match.destructured
-                        if (to != dir.name) edges.getOrPut(to) { sortedSetOf() } += "${file.name}: $name"
+                        val code = line.trim()
+                        if (code.startsWith("package ") || code.startsWith("*") || code.startsWith("/*")) continue
+                        for (match in reference.findAll(code.substringBefore("//"))) {
+                            val (to, name) = match.destructured
+                            if (to != dir.name) edges.getOrPut(to) { sortedSetOf() } += "${file.name}: $name"
+                        }
                     }
                 }
             }
@@ -84,6 +107,6 @@ class PackageCyclesTest {
     }
 
     private companion object {
-        val import = Regex("""import app\.oreshkov\.delva\.internal\.(\w+)\.([\w.]+)(?: as \w+)?""")
+        val reference = Regex("""\bapp\.oreshkov\.delva\.internal\.(\w+)\.([\w.]+)""")
     }
 }

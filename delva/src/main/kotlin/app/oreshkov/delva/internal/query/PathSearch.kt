@@ -446,32 +446,55 @@ internal abstract class Candidates(val descending: Boolean) {
         }
     }
 
-    /** A range with more documents than a search collects; see [of]. */
-    class RangeTooWide(val range: Requirement.Range) : RuntimeException(null, null, false, false)
+    /** A range with more documents than a search collects, alone or [together] with the ranges before it; see [of]. */
+    class RangeTooWide(private val range: Requirement.Range, private val together: Boolean) : RuntimeException(null, null, false, false) {
+        /** What is wrong with [searched], the query or filter, when one range collects at most [max] documents. */
+        fun describe(searched: String, max: Int): String =
+            if (together) {
+                "the ranges of $searched up to ${range.text} match more than ${RANGE_BUDGET * max} documents together"
+            } else {
+                "the range ${range.text} of $searched matches more than $max documents"
+            }
+    }
 
     companion object {
         /** The most documents a range requirement collects for one search, unless [of] is given another limit. */
         const val MAX_RANGE_DOCUMENTS: Int = 1 shl 20
 
+        /** The documents all ranges of one search collect together, as a multiple of what one may. */
+        const val RANGE_BUDGET: Long = 4
+
         /**
-         * The candidates of [requirement] from document [from] on, in the order [descending] picks; each term's
-         * [TermDocs] is also put in [terms], keyed by [key]. A range is read up front into a list of documents; one
-         * with more than [maxRangeDocuments] throws [RangeTooWide], or, with [wideRange], narrows nothing:
-         * [wideRange] stands for every document.
+         * The candidates of [requirement] from document [from] on, in the order [descending] picks. Every occurrence of
+         * a term reads its postings through a source of its own: sources only move forward, so branches that shared one
+         * would move it past each other's documents. A range is read up front into a list of documents; one with more
+         * than [maxRangeDocuments], or that takes the ranges past [RANGE_BUDGET] times as many together, throws
+         * [RangeTooWide], or, with [wideRange], narrows nothing: [wideRange] stands for every document.
          */
         fun of(
             requirement: Requirement,
             version: Version,
             from: Long,
             descending: Boolean = false,
-            terms: MutableMap<String, TermDocs> = HashMap(),
             wideRange: (() -> Candidates)? = null,
             maxRangeDocuments: Int = MAX_RANGE_DOCUMENTS,
-        ): Candidates = when (requirement) {
-            is Requirement.Term -> terms.getOrPut(key(requirement.term.term)) { TermDocs(version, requirement.term.term, from, descending) }
-            is Requirement.Range -> rangeDocs(requirement, version, from, descending, maxRangeDocuments)?.let { DocList(it, descending) } ?: wideRange?.invoke() ?: throw RangeTooWide(requirement)
-            is Requirement.All -> All(requirement.items.map { of(it, version, from, descending, terms, wideRange, maxRangeDocuments) }, descending)
-            is Requirement.AnyOf -> AnyOf(requirement.items.map { of(it, version, from, descending, terms, wideRange, maxRangeDocuments) }, descending)
+        ): Candidates {
+            var budget = RANGE_BUDGET * maxRangeDocuments
+            fun build(r: Requirement): Candidates = when (r) {
+                is Requirement.Term -> TermDocs(version, r.term.term, from, descending)
+                is Requirement.Range -> {
+                    val docs = rangeDocs(r, version, from, descending, minOf(maxRangeDocuments.toLong(), budget).toInt())
+                    if (docs != null) {
+                        budget -= docs.size
+                        DocList(docs, descending)
+                    } else {
+                        wideRange?.invoke() ?: throw RangeTooWide(r, together = budget < maxRangeDocuments)
+                    }
+                }
+                is Requirement.All -> All(r.items.map(::build), descending)
+                is Requirement.AnyOf -> AnyOf(r.items.map(::build), descending)
+            }
+            return build(requirement)
         }
 
         /**
@@ -496,27 +519,33 @@ internal abstract class Candidates(val descending: Boolean) {
             }
             val low = if (descending) 0L else from
             val high = if (descending) from else Long.MAX_VALUE
-            if (!scan(version, range.from, low, high, out, 2L * max, exact)) return null
-            if (!scan(version, range.lossyPrefix, low, high, out, 2L * max, lossy)) return null
+            if (!scan(version, range.from, low, high, out, max, exact)) return null
+            if (!scan(version, range.lossyPrefix, low, high, out, max, lossy)) return null
             out.sortDistinct()
-            return if (out.size > max) null else out
+            if (out.size > max) return null
+            out.trim()
+            return out
         }
 
         /**
-         * Adds the documents in `[low, high]` of the terms from [start] on that [accept] takes; false once more than
-         * [limit] were added.
+         * Adds the documents in `[low, high]` of the terms from [start] on that [accept] takes; false once they are more
+         * than [max]. A document comes once per term and source that has it, so the list drops its repeats whenever it
+         * holds twice [max], and only what is left counts.
          */
-        private fun scan(version: Version, start: ByteArray, low: Long, high: Long, out: LongList, limit: Long, accept: (ByteArray, Int) -> Int): Boolean {
+        private fun scan(version: Version, start: ByteArray, low: Long, high: Long, out: LongList, max: Int, accept: (ByteArray, Int) -> Int): Boolean {
+            fun add(docId: Long): Boolean {
+                out.add(docId)
+                if (out.size <= 2L * max) return true
+                out.sortDistinct()
+                return out.size <= max
+            }
             for (m in version.memtables) {
                 val runs = m.postings.runsFrom(start)
                 while (runs.hasNext()) {
                     val run = runs.next()
                     val verdict = accept(run.term, run.term.size)
                     if (verdict == 1) break
-                    if (verdict == 0 && run.docId in low..high) {
-                        out.add(run.docId)
-                        if (out.size > limit) return false
-                    }
+                    if (verdict == 0 && run.docId in low..high && !add(run.docId)) return false
                 }
             }
             for (s in version.postingSegments) {
@@ -530,8 +559,7 @@ internal abstract class Candidates(val descending: Boolean) {
                         val source = SegmentTermSource.at(cursor)
                         source.seek(low)
                         while (source.docId != Long.MAX_VALUE && source.docId <= high) {
-                            out.add(source.docId)
-                            if (out.size > limit) return false
+                            if (!add(source.docId)) return false
                             source.skipDocument()
                         }
                     }
@@ -569,6 +597,11 @@ internal class LongList {
         size = n
     }
 
+    /** Gives back the memory past the last value. */
+    fun trim() {
+        if (values.size > size) values = values.copyOf(size)
+    }
+
     /** Index of the first value ≥ [v], or [size]. */
     fun ceiling(v: Long): Int {
         var lo = 0
@@ -586,10 +619,8 @@ internal class LongList {
  * walk reaches them: [advanceTo] moves to the first at or after a `pre`, which only grows during a walk. Memory is
  * the terms' posting cursors, whatever the number of containers.
  */
-internal class AnchorContainers(terms: List<Candidates.TermDocs>, private val pathHash: Int) {
-    // Each source once: a term the query repeats shares one.
-    private val terms = terms.distinct()
-    private val heads = LongArray(this.terms.size)
+internal class AnchorContainers(private val terms: List<Candidates.TermDocs>, private val pathHash: Int) {
+    private val heads = LongArray(terms.size)
 
     /** The current container, [Long.MAX_VALUE] past the last. */
     var head: Long = Long.MAX_VALUE
@@ -654,7 +685,16 @@ internal class DocumentOrderEvaluator(private val evaluator: PathEvaluator, priv
 
     private val doc = evaluator.doc
 
-    private class Frame(val parent: PathNode, val mask: Long, val cursor: StoredDocument.ChildCursor)
+    /**
+     * An open container. Its children after index [last] can't be selected, nor any once [names] is down to 0: how many
+     * of the names the segments select weren't seen yet, or -1 when they select more than names.
+     */
+    private class Frame(val parent: PathNode, val mask: Long, val cursor: StoredDocument.ChildCursor, val last: Long, var names: Int)
+
+    // What `bound` found: the children that the segments applying to a container can select.
+    private var firstIndex = 0L
+    private var lastIndex = 0L
+    private var nameCount = 0
 
     private val stack = ArrayList<Frame>()
     private var pending: PathNode? = null
@@ -674,17 +714,18 @@ internal class DocumentOrderEvaluator(private val evaluator: PathEvaluator, priv
             if (node != null) {
                 pending = null
                 val mask = pendingMask
-                if (node.isContainer && reachesChildren(mask)) stack += Frame(node, mask, doc.children(node))
+                if (node.isContainer && reachesChildren(mask)) open(node, mask)
                 if (mask and state(n) != 0L) return node
                 continue
             }
             val top = stack.lastOrNull() ?: return null
-            val child = top.cursor.next()
+            val child = if (top.names == 0) null else top.cursor.next()?.takeIf { it.index <= top.last }
             if (child == null) {
                 top.cursor.close()
                 stack.removeAt(stack.size - 1)
                 continue
             }
+            if (top.names > 0 && isNamed(top.mask, child)) top.names--
             val mask = childMask(top.parent, top.mask, child)
             if (mask != 0L) {
                 pending = child
@@ -692,6 +733,67 @@ internal class DocumentOrderEvaluator(private val evaluator: PathEvaluator, priv
             }
         }
     }
+
+    /** Starts on the children of [node] that a segment applying to it can select, if there are any. */
+    private fun open(node: PathNode, mask: Long) {
+        bound(node, mask)
+        if (firstIndex > lastIndex || nameCount == 0) return
+        val cursor = doc.children(node)
+        if (firstIndex > 0) cursor.seek(firstIndex)
+        stack += Frame(node, mask, cursor, lastIndex, nameCount)
+    }
+
+    /**
+     * Sets [firstIndex], [lastIndex] and [nameCount] for the children of [node]: a query for one element or member then
+     * reads the PARTs that hold it and not the whole of a split container.
+     */
+    private fun bound(node: PathNode, mask: Long) {
+        firstIndex = 0
+        lastIndex = Long.MAX_VALUE
+        nameCount = -1
+        var from = Long.MAX_VALUE
+        var to = -1L
+        var names = 0
+        val isArray = node.type == NodeType.ARRAY
+        for (k in 0 until n) {
+            if (!applies(mask, k)) continue
+            val segment = query.segments[k]
+            if (segment.descendant) return
+            for (selector in segment.selectors) {
+                when (selector) {
+                    Selector.Wildcard, is Selector.Filter -> return
+                    // Counted once per selector: a name given twice keeps the walk going to the end, which is only slower.
+                    is Selector.Name -> names++
+                    is Selector.Index -> if (isArray) {
+                        val index = if (selector.index >= 0) selector.index else doc.count(node) + selector.index
+                        if (index >= 0) {
+                            from = minOf(from, index)
+                            to = maxOf(to, index)
+                        }
+                    }
+                    // It may count from the end or step back: the whole array is walked.
+                    is Selector.Slice -> if (isArray) return
+                }
+            }
+        }
+        if (isArray) {
+            firstIndex = from
+            lastIndex = to
+        } else {
+            nameCount = names
+        }
+    }
+
+    private fun isNamed(mask: Long, child: PathNode): Boolean {
+        for (k in 0 until n) {
+            if (!applies(mask, k)) continue
+            for (selector in query.segments[k].selectors) if (selector is Selector.Name && hasKey(child, selector)) return true
+        }
+        return false
+    }
+
+    private fun hasKey(child: PathNode, name: Selector.Name): Boolean = child.keyLength == name.utf8.size &&
+        java.util.Arrays.equals(child.keyBytes, child.keyOffset, child.keyOffset + child.keyLength, name.utf8, 0, name.utf8.size)
 
     fun close() {
         for (f in stack) f.cursor.close()
@@ -757,8 +859,7 @@ internal class DocumentOrderEvaluator(private val evaluator: PathEvaluator, priv
     private fun admits(segment: PathSegment, parent: PathNode, child: PathNode): Boolean {
         for (selector in segment.selectors) {
             val admitted = when (selector) {
-                is Selector.Name -> parent.type == NodeType.OBJECT && child.keyLength == selector.utf8.size &&
-                    java.util.Arrays.equals(child.keyBytes, child.keyOffset, child.keyOffset + child.keyLength, selector.utf8, 0, selector.utf8.size)
+                is Selector.Name -> parent.type == NodeType.OBJECT && hasKey(child, selector)
                 Selector.Wildcard -> true
                 is Selector.Index -> parent.type == NodeType.ARRAY &&
                     child.index == (if (selector.index >= 0) selector.index else doc.count(parent) + selector.index)
@@ -819,6 +920,7 @@ internal class PathSearch(
     private val types: TypeIndexView,
     private val typeFilter: Int,
     private val compareCacheBytes: Long,
+    private val maxFilterVisits: Long,
     /** The anchor of the query and the posting sources of its terms, when the search uses one. */
     private val anchor: Anchor? = null,
     private val anchorTerms: List<Candidates.TermDocs> = emptyList(),
@@ -835,7 +937,7 @@ internal class PathSearch(
         private set
     private var stoppedAtBound = false
     override var checkpoint: () -> Unit = {}
-    private val anchors =if (anchor != null) AnchorContainers(anchorTerms, anchor.postingHash) else null
+    private val anchors = if (anchor != null) AnchorContainers(anchorTerms, anchor.postingHash) else null
 
     /** Nodes whose children the document walks considered, for tests and plans. */
     var nodesVisited: Long = 0
@@ -925,7 +1027,8 @@ internal class PathSearch(
                 outerEnd = node.pre + located.size
             }
             if (node.pre <= suppressThrough) continue
-            hit = HitAddress(docId, node.pre, false, located, 0, 0, 0, typeId, node)
+            // Without the node, which would keep every fragment on its way from the root for as long as the hit is held.
+            hit = HitAddress(docId, node.pre, false, located, 0, 0, 0, typeId)
             return true
         }
     }
@@ -1058,7 +1161,8 @@ internal class PathSearch(
             documentsEvaluated++
             d = StoredDocument(fragments, docId)
             root = d.node(0)
-            evaluator = PathEvaluator(d, root, compareCacheBytes)
+            evaluator = PathEvaluator(d, root, compareCacheBytes, maxFilterVisits)
+            evaluator.checkpoint = { checkpoint() }
             if (filter == null || evaluator.test(filter, root)) break
             documentsFiltered++
         }

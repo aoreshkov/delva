@@ -1,7 +1,10 @@
 package app.oreshkov.delva.internal.lsm
 
+import app.oreshkov.delva.CorruptionException
 import app.oreshkov.delva.internal.bits.DocIdSet
+import app.oreshkov.delva.internal.bytes.Crc32c
 import app.oreshkov.delva.internal.bytes.GrowableBytes
+import app.oreshkov.delva.internal.bytes.LittleEndian
 import app.oreshkov.delva.internal.engine.Clock
 import app.oreshkov.delva.internal.engine.CompactionOptions
 import app.oreshkov.delva.internal.engine.CompactionPolicy
@@ -132,13 +135,25 @@ class CompactionTest {
             if (inputs.isEmpty()) return@forAll
             val readers = inputs.map { it.reader }
             val hidden = if (random.nextBoolean()) HiddenDocIds.NONE else HiddenDocIds(DocIdSet.of(random.nextLong(0, 12)), DocIdSet.of(random.nextLong(0, 12), random.nextLong(0, 12)))
-            val expected = read(readers, hidden)
+            // From the runs as generated: a container's smallest member, and where the entry says it is.
+            val expected = TreeMap<String, TreeMap<Long, TreeMap<Long, Entry>>>()
+            for ((s, runs) in segments.withIndex()) {
+                val seq = HashMap<Pair<Int, Long>, Int>()
+                for ((t, docId, containers) in runs) {
+                    val runSeq = seq.merge(t to docId, 1, Int::plus)!!
+                    if (hidden.contains(docId)) continue
+                    val entries = expected.getOrPut("term-$t") { TreeMap() }.getOrPut(docId) { TreeMap() }
+                    for (c in containers) entries.merge(c, entryOf(t, docId, c, s * 7 + runSeq)) { a, b -> if (a.memberPre <= b.memberPre) a else b }
+                }
+            }
+            val triples = expected.mapValues { (_, docs) -> docs.mapValues { (_, entries) -> entries.values.map { Triple(it.containerPre, it.memberPre, it.kind) } } }
+            assertEquals(triples, read(readers, hidden), "the inputs read together")
             var spills = 0
             val merge = PostingMerge(readers, hidden, MergeControl.ALWAYS, { spills++; newFile("spill").second }, maxRunBytes = listOf(64, 1 shl 20)[random.nextInt(2)], listMemoryBytes = listOf(1024, 1 shl 20)[random.nextInt(2)])
             val (path, file) = newFile("merged")
             val stats = file.use { merge.write(it, listOf(256, 4096)[random.nextInt(2)]).also { _ -> it.force(true) } }
             val merged = SegmentReader.open(fileNo++, fs.open(path, OpenMode.READ), cache, SegmentFormat.INDEX_POSTING)
-            assertEquals(expected, read(listOf(merged)))
+            assertEquals(triples, read(listOf(merged)))
             assertEquals(expected.size.toLong(), stats.entryCount)
             val docIds = expected.values.flatMap { it.keys }
             if (docIds.isNotEmpty()) {
@@ -175,6 +190,48 @@ class CompactionTest {
         val runs = DocRuns()
         assertTrue(source.takeRuns(runs) > 3, "document 5 is cut into runs of at most 1 KiB")
         assertTrue(merge.postingsRead > merge.postingsWritten, "duplicates across the inputs were dropped")
+    }
+
+    /** A segment of one block whose first [from] reads [to], with the checksum to match: damage no checksum shows. */
+    private fun crafted(kind: Int, from: String, to: String, write: (FileIo) -> Unit): SegmentReader {
+        val path = segment(kind, "crafted", write).path
+        val bytes = fs.bytes(path)
+        val at = String(bytes, Charsets.ISO_8859_1).indexOf(from)
+        check(at >= 0 && from.length == to.length)
+        to.toByteArray().copyInto(bytes, at)
+        val end = LittleEndian.getLong(bytes, bytes.size - SegmentFormat.FOOTER_BYTES + 8).toInt() - 4
+        LittleEndian.putInt(bytes, end, Crc32c.of(bytes, 0, end))
+        fs.open(path, OpenMode.READ_WRITE).use { it.write(0, bytes, 0, bytes.size) }
+        return SegmentReader.open(fileNo++, fs.open(path, OpenMode.READ), cache, kind)
+    }
+
+    @Test
+    fun `entries out of order are corruption to a merge, not a fault of the merged segment`() {
+        val terms = PostingMemtable()
+        for ((i, t) in listOf("aaaa", "bbbb", "cccc").withIndex()) terms.add(PostingRun(t.toByteArray(), 1L + i, 1, 1, encode(listOf(entryOf(1, 1L + i, 1, 0)))))
+        val postings = crafted(SegmentFormat.INDEX_POSTING, "bbbb", "zzzz") { PostingSegments.write(terms, it, 4096) }
+        val (_, merged) = newFile("merged")
+        merged.use { file ->
+            assertFailsWith<CorruptionException> { PostingMerge(listOf(postings), HiddenDocIds.NONE, MergeControl.ALWAYS, { error("no spill") }).write(file, 4096) }
+        }
+
+        val memtable = KeyMemtable()
+        for ((i, k) in listOf("aaaa", "bbbb", "cccc").withIndex()) memtable.add(k.toByteArray(), 1L + i)
+        val keys = crafted(SegmentFormat.INDEX_KEY, "bbbb", "zzzz") { KeySegments.write(memtable, it, 4096) }
+        val (_, mergedKeys) = newFile("merged")
+        mergedKeys.use { file -> assertFailsWith<CorruptionException> { KeySegments.merge(listOf(keys), HiddenDocIds.NONE, MergeControl.ALWAYS, file, 4096) } }
+    }
+
+    @Test
+    fun `a segment whose file can't be closed is let go like any other`() {
+        val m = PostingMemtable()
+        m.add(PostingRun(term(1), 1, 1, 1, encode(listOf(entryOf(1, 1, 1, 0)))))
+        val handle = segment(SegmentFormat.INDEX_POSTING, "posting") { PostingSegments.write(m, it, 256) }
+        fs.failNextClose { it == handle.path }
+        handle.retain()
+        handle.markObsolete()
+        handle.release()
+        assertTrue(!fs.exists(handle.path), "and its file is deleted")
     }
 
     @Test

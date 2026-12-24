@@ -5,6 +5,7 @@ import app.oreshkov.delva.intellij.store.VerifyProblem
 import app.oreshkov.delva.intellij.store.VerifyResult
 import app.oreshkov.delva.intellij.store.VerifyStep
 import com.intellij.notification.Notification
+import com.intellij.notification.NotificationType
 import com.intellij.notification.Notifications
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.text.StringUtil
@@ -33,6 +34,10 @@ class VerifyStoreTest : BasePlatformTestCase() {
         val notification = notified.single()
         assertTrue(notification.content, notification.content.startsWith("orders is intact: "))
         assertNotNull("it can be verified again", verifyStore(project, dir)?.also { it.cancel() })
+    }
+
+    fun `test a notification shows a key or a path as it is, though it reads as HTML`() {
+        assertEquals("a&lt;b&gt;c &amp;amp; d", notification("a<b>c &amp; d", NotificationType.WARNING).content)
     }
 
     fun `test maps each step's bytes to an equal share of the progress`() {

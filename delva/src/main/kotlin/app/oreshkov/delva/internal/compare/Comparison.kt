@@ -27,15 +27,19 @@ import java.util.Arrays
  * and equal hashes don't skip where objects may carry assigned types that are compared.
  *
  * A diff ([next]) reports differences in canonical order: depth first, members by unsigned key bytes, elements by
- * index. [typeName] names typeIds for [DiffValue.type]. Closing releases what the cursors hold; the caller closes the
+ * index. [typeName] names typeIds for [DiffValue.type]. [checkpoint] runs every few values compared, however far apart
+ * the differences are, and may throw to end the comparison. Closing releases what the cursors hold; the caller closes the
  * sides' stores. Not thread-safe.
  */
 internal class Comparison(
     private val left: CompareSide,
     private val right: CompareSide,
     private val settings: CompareSettings,
+    private val checkpoint: () -> Unit = {},
     private val typeName: (Int) -> String?,
 ) : AutoCloseable {
+    private var steps = 0
+
     private val paths = settings.paths
     private var diffMode = false
     private var started = false
@@ -131,7 +135,12 @@ internal class Comparison(
         return true
     }
 
+    private fun checkContinue() {
+        if (++steps and CHECKPOINT_MASK == 0) checkpoint()
+    }
+
     private fun step() {
+        checkContinue()
         if (!started) {
             started = true
             try {
@@ -157,8 +166,8 @@ internal class Comparison(
     private fun stepObject(f: Frame) {
         val l = f.left!!
         val r = f.right!!
-        while (l.valid && ignoredMember(f, l)) l.next()
-        while (r.valid && ignoredMember(f, r)) r.next()
+        skipIgnored(f, l)
+        skipIgnored(f, r)
         if (!l.valid && !r.valid) {
             pop()
             return
@@ -196,6 +205,13 @@ internal class Comparison(
         } finally {
             lv.release()
             rv.release()
+        }
+    }
+
+    private fun skipIgnored(f: Frame, cursor: ChildCursor) {
+        while (cursor.valid && ignoredMember(f, cursor)) {
+            checkContinue()
+            cursor.next()
         }
     }
 
@@ -301,6 +317,7 @@ internal class Comparison(
         l.open(lv)
         r.open(rv)
         while (true) {
+            checkContinue()
             // Chunks are never empty, so a side has bytes left exactly when it's inside a part or can advance.
             val lHas = l.position < l.end || l.advance()
             val rHas = r.position < r.end || r.advance()
@@ -415,6 +432,9 @@ internal class Comparison(
 
     private companion object {
         const val PREVIEW_BUFFER_BYTES = 1024
+
+        /** The checkpoint runs once per this many steps, plus one. */
+        const val CHECKPOINT_MASK = 0xFF
     }
 }
 

@@ -12,6 +12,7 @@ import app.oreshkov.delva.JsonStore
 import app.oreshkov.delva.NodeRef
 import app.oreshkov.delva.RejectReason
 import app.oreshkov.delva.StoreOptions
+import app.oreshkov.delva.TemporaryFileException
 import app.oreshkov.delva.internal.compare.CompareSide
 import app.oreshkov.delva.internal.compare.CompareStats
 import app.oreshkov.delva.internal.io.SimulatedFileSystemIo
@@ -267,6 +268,62 @@ class CompareEngineTest {
             assertFalse(store.isEqual(json(right), stored(a)))
             assertEquals(early + 2, stats.unequalWithoutReading.sum())
             assertEquals(trees, stats.treesBuilt.sum(), "a split root's hash is in its HEADER")
+        }
+    }
+
+    @Test
+    fun `long keys that start alike are told apart when parts are merged`() {
+        TestEngines.open(options(4096, compareCacheBytes = 16L shl 10)).use { store ->
+            val random = Random(11)
+            val stem = "x".repeat(256)
+            val keys = (List(400) { stem + "y".repeat(it % 5) + it } + listOf(stem, stem.drop(1), stem + "y", stem + "yy")).shuffled(random)
+            fun json(order: List<String>, changed: String? = null) = order.joinToString(",", "{", "}") { "\"$it\":${if (it == changed) 1 else 0}" }
+            val a = store.insert(json(keys))
+            assertTrue(store.splitParts(a) > 20)
+            val b = store.insert(json(keys.shuffled(random)))
+            // The hashes of split roots answer isEqual; with something ignored, every member is compared.
+            val ignoring = CompareOptions(ignoreKeys = setOf("none"))
+            assertTrue(store.isEqual(stored(a), stored(b), ignoring))
+            assertEquals(emptyList(), store.diff(stored(a), stored(b), DiffOptions(ignoreKeys = setOf("none"))))
+            for (changed in listOf(stem, stem + "y", keys.first { it.length > 257 })) {
+                val c = store.insert(json(keys.shuffled(random), changed))
+                assertEquals(listOf("$['$changed']"), store.diff(stored(a), stored(c)).map { it.path })
+            }
+        }
+    }
+
+    @Test
+    fun `a comparison and a diff can be ended while they find nothing`() {
+        TestEngines.open(options(256)).use { store ->
+            val text = List(20_000) { it % 10 }.joinToString(",", "[", "]")
+            val members = List(20_000) { "\"k$it\":$it" }
+            val array = stored(store.insert(text))
+            val left = stored(store.insert(members.joinToString(",", "{", "}")))
+            class Ended : RuntimeException()
+            fun assertEnds(label: String, compare: (checkpoint: () -> Unit) -> Unit) {
+                var calls = 0
+                assertFailsWith<Ended>(label) { compare { if (++calls == 5) throw Ended() } }
+            }
+            assertEnds("isEqual") { store.isEqual(array, json(text), CompareOptions(ignoreKeys = setOf("none")), it) }
+            assertEnds("diff") { checkpoint -> store.openDiff(array, json(text), DiffOptions(verifySkippedSubtrees = true, ignoreKeys = setOf("none")), checkpoint).use { it.next() } }
+            // Members that are all ignored are values looked at too.
+            val ignored = List(20_000) { "k$it" }.toSet()
+            assertEnds("ignored members") { store.isEqual(left, json("{}"), CompareOptions(ignoreKeys = ignored), it) }
+        }
+    }
+
+    @Test
+    fun `a temporary file that can't be written fails the comparison and nothing else`() {
+        val fs = SimulatedFileSystemIo()
+        val failing = FailingTemporaryFiles(fs)
+        Engine.open(TestEngines.DIR, options(256, literalMemoryBytes = 256), failing).use { store ->
+            val text = (0 until 2000).joinToString(",", "[", "]") { "\"value $it\"" }
+            val id = store.insert(text)
+            failing.fail = true
+            val e = assertFailsWith<TemporaryFileException> { store.isEqual(stored(id), json(text)) }
+            assertEquals(LogFiles.TMP_DIR, e.file.parent.fileName.toString())
+            failing.fail = false
+            assertTrue(store.isEqual(stored(id), json(text)))
         }
     }
 

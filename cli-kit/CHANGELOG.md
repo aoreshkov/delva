@@ -18,6 +18,30 @@ listed in [Delva's changelog](../CHANGELOG.md#010---2026-10-15).
 - At a terminal, output fits the terminal's width when neither `--width` nor `COLUMNS` sets one, rather than 80
   columns. Asking it is a native call on Linux and macOS too, so a program that grants no native access gets the JDK's
   warning there as well.
+- `CommandFailure` takes a status of 1 to 255: a shell reads 256 as success.
+- `ParseResult.Help` is no longer a data class, and only the parser makes one.
+- Once stdout failed, writing more to the payload stream throws an `IOException`, so a command whose reader left, or
+  whose disk is full, stops rather than produce the rest. `Program.run` answers with exit status 74, as before.
+
+### Removed
+
+- `Progress.clearShown()` is internal: the terminal's shutdown hook is what calls it.
+
+### Fixed
+
+- An interrupted program ends even when nobody reads its stdout, which the shutdown hook waited for without a limit, and
+  what a command left in stdout's buffer is delivered even when nothing is written after it.
+- An `Error` thrown by one `onInterrupt` action no longer keeps the others from running, and registering an action while
+  the JVM shuts down no longer throws.
+- On Windows, a stream still on a console is written in that console's charset when the other one is redirected.
+- A user or system configuration file whose path goes through something that isn't a directory counts as missing, like
+  any other that doesn't exist, rather than stopping the program.
+- A duration of thousands of characters is refused rather than ending in a `StackOverflowError`.
+
+### Security
+
+- `confirm` and `readSecret` escape control characters in what they ask, as every other message does.
+- The bash completion script no longer expands a choice that holds `$(…)`, a backquote or `${…}`.
 
 ## [0.5.0] - 2026-11-20
 

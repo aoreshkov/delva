@@ -123,6 +123,12 @@ class SecondarySimTest {
             val process = fs.process()
             process.exitAfter(random.nextLong(1, 3000))
             total++
+            // The writer's death is no reason for a refresh to fail.
+            fun refresh() = try {
+                secondary.refresh()
+            } catch (e: Exception) {
+                throw AssertionError("a refresh beside the writer failed", e)
+            }
             try {
                 Engine.open(dir, options, process).use { writer ->
                     for (i in 0 until 200) {
@@ -132,10 +138,11 @@ class SecondarySimTest {
                             2 -> writer.documents().keys.firstOrNull()?.let { writer.delete(DocId(it)) }
                             else -> writer.insert(doc(random, i, big = random.nextInt(5) == 0))
                         }
-                        if (random.nextInt(4) == 0) secondary.refresh()
+                        if (random.nextInt(4) == 0) refresh()
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (!process.hasExited) throw e
                 // The writer died: an IOException, or EngineFailedException once its engine noticed.
                 died++
             }

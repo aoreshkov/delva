@@ -21,6 +21,7 @@ import app.oreshkov.delva.internal.split.SpillFiles
 import app.oreshkov.delva.internal.split.SplitOptions
 import app.oreshkov.delva.internal.split.Splitter
 import app.oreshkov.delva.internal.split.TypeSink
+import app.oreshkov.delva.internal.split.temporaryFile
 import app.oreshkov.delva.internal.store.FragmentStore
 import java.io.IOException
 import java.io.InputStream
@@ -60,7 +61,7 @@ internal class LiteralFragments(
         } else {
             val f = file ?: openFile()
             location = SPILLED or fileBytes
-            f.write(fileBytes, record.array, 0, record.size)
+            temporaryFile(f.path) { f.write(fileBytes, record.array, 0, record.size) }
             fileBytes += record.size
         }
         index.add(FragmentEntry(docId, pre, kind, seq, location, record.size, payloadOffset, length))
@@ -92,18 +93,21 @@ internal class LiteralFragments(
         }
         val position = entry.location and SPILLED.inv()
         val bytes = cache.get(position) ?: ByteArray(entry.length).also {
-            file!!.readFully(position, it, 0, it.size)
+            val f = file!!
+            temporaryFile(f.path) { f.readFully(position, it, 0, it.size) }
             cache.put(position, it)
         }
         into.set(entry, bytes, 0)
     }
 
     private fun openFile(): FileIo {
-        io.createDirectories(tmpDir)
         while (true) {
             val path = tmpDir.resolve("literal-${COUNTER.incrementAndGet()}.tmp")
             if (io.exists(path)) continue
-            return io.open(path, OpenMode.CREATE_NEW).also { file = it }
+            return temporaryFile(path) {
+                io.createDirectories(tmpDir)
+                io.open(path, OpenMode.CREATE_NEW)
+            }.also { file = it }
         }
     }
 

@@ -13,6 +13,7 @@ import app.oreshkov.delva.internal.log.LogOptions
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.MappedByteBuffer
+import java.nio.channels.ClosedByInterruptException
 import java.nio.channels.ClosedChannelException
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
@@ -20,8 +21,12 @@ import java.nio.channels.ReadableByteChannel
 import java.nio.channels.WritableByteChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -30,6 +35,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -43,6 +49,15 @@ class JdkFileSystemIoTest {
         } finally {
             dir.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun `directories for temporary files are their owner's alone`() = withTempDir { dir ->
+        val io = JdkFileSystemIo(ownerOnly = true)
+        val scratch = dir.resolve("a").resolve("b")
+        io.createDirectories(scratch)
+        assertTrue(Files.isDirectory(scratch))
+        if (!io.isWindows) assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(scratch)))
     }
 
     @Test
@@ -266,6 +281,98 @@ class JdkFileSystemIoTest {
     }
 
     @Test
+    fun `an interrupted read of a deleted file goes on through the reserve`() = withTempDir { dir ->
+        val file = dir.resolve("f")
+        val content = Random(3).nextBytes(100_000)
+        Files.write(file, content)
+        val gone = AtomicBoolean()
+        val channels = ConcurrentLinkedQueue<FileChannel>()
+        val io = JdkFileSystemIo(concurrentReads = false, outlivesDelete = true, openChannel = { path, options ->
+            if (gone.get()) throw NoSuchFileException(path.toString())
+            FileChannel.open(path, *options).also { channels += it }
+        })
+        val f = io.open(file, OpenMode.READ)
+        assertEquals(2, channels.size)
+        gone.set(true)
+        channels.first().close()
+        val bytes = ByteArray(content.size)
+        repeat(2) {
+            interrupted { assertEquals(content.size, f.read(0, bytes, 0, bytes.size)) }
+            assertContentEquals(content, bytes)
+        }
+        assertEquals(content.size.toLong(), f.size())
+        f.close()
+        assertTrue(channels.none { it.isOpen })
+        assertFailsWith<ClosedChannelException> { f.read(0, bytes, 0, 1) }
+        Unit
+    }
+
+    @Test
+    fun `reads at once of a file that can't be opened again share its channel`() = withTempDir { dir ->
+        val file = dir.resolve("f")
+        val content = Random(4).nextBytes(1 shl 20)
+        Files.write(file, content)
+        val opened = AtomicInteger()
+        val io = JdkFileSystemIo(concurrentReads = true, openChannel = { path, options ->
+            if (opened.incrementAndGet() > 1) throw NoSuchFileException(path.toString())
+            FileChannel.open(path, *options)
+        })
+        io.open(file, OpenMode.READ).use { f ->
+            val failure = AtomicReference<Throwable>()
+            val stop = System.nanoTime() + 10_000_000_000L
+            List(8) {
+                thread {
+                    val bytes = ByteArray(content.size)
+                    try {
+                        while (failure.get() == null && opened.get() < 20 && System.nanoTime() < stop) {
+                            assertEquals(content.size, f.read(0, bytes, 0, bytes.size))
+                            assertContentEquals(content, bytes)
+                        }
+                    } catch (t: Throwable) {
+                        failure.compareAndSet(null, t)
+                    }
+                }
+            }.forEach { it.join() }
+            failure.get()?.let { throw it }
+            assertTrue(opened.get() > 1, "a read found the channel in use")
+        }
+    }
+
+    @Test
+    fun `a call that moved bytes before it was interrupted goes on after them`() = withTempDir { dir ->
+        val content = Random(5).nextBytes(1000)
+        val cut = AtomicBoolean(true)
+        val io = JdkFileSystemIo(openChannel = { path, options -> CutOnce(FileChannel.open(path, *options), cut) })
+        io.open(dir.resolve("f"), OpenMode.CREATE_NEW).use { f ->
+            interrupted { f.write(7, content, 0, content.size) }
+            assertFalse(cut.getAndSet(true), "the write was cut")
+            val bytes = ByteArray(content.size)
+            interrupted { assertEquals(content.size, f.read(7, bytes, 0, bytes.size)) }
+            assertFalse(cut.get(), "the read was cut")
+            assertContentEquals(content, bytes)
+            assertEquals(1007, f.size())
+        }
+    }
+
+    @Test
+    fun `a lock another copy of the class holds is refused through one channel, which stays open`() = withTempDir { dir ->
+        val lockFile = dir.resolve("LOCK")
+        val channels = ConcurrentLinkedQueue<FileChannel>()
+        val io = JdkFileSystemIo(openChannel = { path, options -> FileChannel.open(path, *options).also { channels += it } })
+        if (io.isWindows) return@withTempDir
+        // The JDK's table of locks is the JVM's, so a plain channel stands for the other copy.
+        FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { other ->
+            other.lock()
+            repeat(3) { assertNull(io.tryLock(lockFile)) }
+            assertEquals(1, channels.size, "every attempt uses the first one's channel")
+            assertTrue(channels.single().isOpen, "closing it would release the other copy's lock")
+        }
+        assertNotNull(io.tryLock(lockFile)).close()
+        assertEquals(1, channels.size)
+        assertFalse(channels.single().isOpen)
+    }
+
+    @Test
     fun `a closed handle stays closed`() = withTempDir { dir ->
         val f = JdkFileSystemIo().open(dir.resolve("f"), OpenMode.CREATE_NEW)
         f.close()
@@ -293,6 +400,38 @@ class JdkFileSystemIoTest {
         })
         assertEquals("size", assertFailsWith<IOException> { io.open(dir.resolve("f"), OpenMode.READ) }.message)
         assertTrue(!channel!!.isOpen)
+    }
+
+    /** A channel whose next read or write, while [cut] is set, moves ten bytes and then ends as an interrupt ends it. */
+    private class CutOnce(private val delegate: FileChannel, private val cut: AtomicBoolean) : FileChannel() {
+        private fun cut(buffer: ByteBuffer, call: (ByteBuffer) -> Int): Int {
+            if (!cut.getAndSet(false)) return call(buffer)
+            val limit = buffer.limit()
+            buffer.limit(buffer.position() + 10)
+            call(buffer)
+            buffer.limit(limit)
+            close()
+            Thread.currentThread().interrupt()
+            throw ClosedByInterruptException()
+        }
+
+        override fun read(dst: ByteBuffer, position: Long): Int = cut(dst) { delegate.read(it, position) }
+        override fun write(src: ByteBuffer, position: Long): Int = cut(src) { delegate.write(it, position) }
+        override fun read(dst: ByteBuffer): Int = delegate.read(dst)
+        override fun read(dsts: Array<ByteBuffer>, offset: Int, length: Int): Long = delegate.read(dsts, offset, length)
+        override fun write(src: ByteBuffer): Int = delegate.write(src)
+        override fun write(srcs: Array<ByteBuffer>, offset: Int, length: Int): Long = delegate.write(srcs, offset, length)
+        override fun position(): Long = delegate.position()
+        override fun position(newPosition: Long): FileChannel = delegate.position(newPosition)
+        override fun size(): Long = delegate.size()
+        override fun truncate(size: Long): FileChannel = delegate.truncate(size)
+        override fun force(metaData: Boolean) = delegate.force(metaData)
+        override fun transferTo(position: Long, count: Long, target: WritableByteChannel): Long = delegate.transferTo(position, count, target)
+        override fun transferFrom(src: ReadableByteChannel, position: Long, count: Long): Long = delegate.transferFrom(src, position, count)
+        override fun map(mode: MapMode, position: Long, size: Long): MappedByteBuffer = delegate.map(mode, position, size)
+        override fun lock(position: Long, size: Long, shared: Boolean): FileLock = delegate.lock(position, size, shared)
+        override fun tryLock(position: Long, size: Long, shared: Boolean): FileLock? = delegate.tryLock(position, size, shared)
+        override fun implCloseChannel() = delegate.close()
     }
 
     /** A channel whose `size()` fails. */
