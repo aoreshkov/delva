@@ -9,8 +9,12 @@ import app.oreshkov.delva.JsonStore
 import app.oreshkov.delva.Normalization
 import app.oreshkov.delva.VectorField
 import app.oreshkov.delva.VectorMetric
+import app.oreshkov.delva.cli.commands.diskBytes
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteRecursively
@@ -58,11 +62,42 @@ class InfoTest {
         val dir = store()
         val result = program.record("--store", dir.toString(), "info").assertPipeSafe()
         assertEquals(ExitStatus.OK, result.status, result.stderr)
-        for (line in listOf("store", dir.toString(), "documents", "4", "deleted documents", "types", "4.0 KiB", "nfc", "note")) {
-            assertContains(result.stdout, line)
+        for ((label, value) in listOf(
+            "store" to dir.toString(), "documents" to "4", "deleted documents" to "1", "types" to "2",
+            "fragment size" to "4.0 KiB", "normalization" to "nfc", "excluded keys" to "note",
+        )) {
+            assertContains(result.stdout, Regex("""(?m)^\s*\Q$label\E\s+\Q$value\E\s*$"""), "$label is $value")
         }
         assertContains(result.stdout, "Customer")
         assertContains(result.stdout, "Order")
+    }
+
+    @Test
+    fun `a store behind a symbolic link has the size it has`() {
+        val dir = store()
+        val link = root.resolve("link")
+        try {
+            Files.createSymbolicLink(link, dir)
+        } catch (_: IOException) {
+            assumeTrue(false, "this account can't create symbolic links")
+        }
+        fun bytes(at: Path) = Regex(""""diskBytes":(\d+)""").find(program.record("-s", at.toString(), "info", "--json").stdout)!!.groupValues[1].toLong()
+        assertTrue(bytes(dir) > 0)
+        assertEquals(bytes(dir), bytes(link))
+    }
+
+    @Test
+    fun `what can't be read is left out of the size, and the rest is counted`() {
+        val dir = root.resolve("files").createDirectories()
+        val hidden = (1..10).map { dir.resolve("hidden$it").createDirectories() }
+        repeat(10) { dir.resolve("sub$it").createDirectories().resolve("file").writeText("x".repeat(100)) }
+        assumeTrue("posix" in dir.fileSystem.supportedFileAttributeViews(), "no POSIX permissions")
+        try {
+            hidden.forEach { Files.setPosixFilePermissions(it, emptySet()) }
+            assertEquals(1_000, diskBytes(dir))
+        } finally {
+            hidden.forEach { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwx------")) }
+        }
     }
 
     @Test

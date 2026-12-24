@@ -7,6 +7,7 @@ import app.oreshkov.clikit.ExitStatus
 import app.oreshkov.clikit.JsonLines
 import app.oreshkov.clikit.JsonWriter
 import app.oreshkov.clikit.Output
+import app.oreshkov.clikit.StdoutState
 import app.oreshkov.clikit.field
 import app.oreshkov.clikit.payloadStream
 import app.oreshkov.clikit.writeObject
@@ -176,7 +177,8 @@ internal val typesObjects = CommandHandler { context ->
             while (true) {
                 val page = blocking.objectsOfType(type, after, OBJECTS_PAGE)
                 page.forEach(::print)
-                if (page.size < OBJECTS_PAGE) break
+                // As in a search, nothing more is read for a stdout that takes no more.
+                if (page.size < OBJECTS_PAGE || context.io.stdoutState() != StdoutState.Written) break
                 after = page.last()
             }
         }

@@ -17,11 +17,11 @@ import app.oreshkov.delva.StoreInfo
 import app.oreshkov.delva.TypeInfo
 import app.oreshkov.delva.cli.withSecondary
 import java.io.IOException
-import java.io.UncheckedIOException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.io.path.fileSize
-import kotlin.io.path.isRegularFile
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * `delva info`: what a store holds — documents, types, bytes on disk —, the options it was created with, and the
@@ -122,24 +122,24 @@ private class Summary(
 }
 
 /**
- * The bytes of the files under [dir]. A writer may be running and delete files while they are counted: a file gone
- * by the time its size is read counts 0, and a directory gone while it is walked ends the count early.
+ * The bytes of the files under [dir], itself or where it links to. A writer may be running and delete files while they
+ * are counted: what is gone by the time it's reached counts 0, and the rest is still counted.
  */
-private fun diskBytes(dir: Path): Long {
+internal fun diskBytes(dir: Path): Long {
     var total = 0L
-    try {
-        Files.walk(dir).use { paths ->
-            for (path in paths) {
-                total += try {
-                    if (path.isRegularFile()) path.fileSize() else 0L
-                } catch (_: IOException) {
-                    0L
-                }
+    Files.walkFileTree(
+        dir.toRealPath(),
+        object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.isRegularFile) total += attrs.size()
+                return FileVisitResult.CONTINUE
             }
-        }
-    } catch (_: UncheckedIOException) {
-        // A directory went away under the walk.
-    }
+
+            override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = FileVisitResult.CONTINUE
+
+            override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult = FileVisitResult.CONTINUE
+        },
+    )
     return total
 }
 

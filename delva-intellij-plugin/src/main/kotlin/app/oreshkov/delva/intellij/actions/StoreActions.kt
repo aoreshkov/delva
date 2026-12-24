@@ -7,7 +7,6 @@ import app.oreshkov.delva.intellij.store.StoreAccessException
 import app.oreshkov.delva.intellij.store.StoreProbe
 import app.oreshkov.delva.intellij.ui.StoreExplorerPanel
 import com.intellij.notification.NotificationAction
-import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -121,8 +120,7 @@ private fun confirmAdd(project: Project, warning: String): Boolean = Messages.sh
 ) == Messages.OK
 
 private fun notifyDamaged(project: Project, dir: Path, probe: StoreProbe.Damaged) {
-    NotificationGroupManager.getInstance().getNotificationGroup("Delva")
-        .createNotification(DelvaBundle.message("store.add.damaged", probe.message), NotificationType.WARNING)
+    notification(DelvaBundle.message("store.add.damaged", probe.message), NotificationType.WARNING)
         .addAction(NotificationAction.createSimpleExpiring(DelvaBundle.message("store.add.verify")) { verifyStore(project, dir) })
         .notify(project)
 }

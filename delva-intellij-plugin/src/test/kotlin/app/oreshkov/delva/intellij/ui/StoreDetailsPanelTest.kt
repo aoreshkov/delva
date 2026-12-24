@@ -32,11 +32,14 @@ class StoreDetailsPanelTest : BasePlatformTestCase() {
         val panel = StoreDetailsPanel(project)
 
         panel.show(dir)
-        waitUntil("the first page") { panel.listed.size == 100 }
+        assertTrue(panel.isReading)
+        waitUntil("the first page") { !panel.isReading }
+        assertEquals(100, panel.listed.size)
         assertTrue(panel.hasMore)
 
         panel.loadMore()
-        waitUntil("the second page") { panel.listed.size == 150 }
+        waitUntil("the second page") { !panel.isReading }
+        assertEquals(150, panel.listed.size)
         assertFalse(panel.hasMore)
         assertEquals("each document once, in id order", panel.listed.map { it.docId }.sorted(), panel.listed.map { it.docId })
 
@@ -54,15 +57,15 @@ class StoreDetailsPanelTest : BasePlatformTestCase() {
         val document = panel.listed.single()
         val editors = FileEditorManager.getInstance(project)
 
-        openNode(project, dir, StoredNode(document))
-        waitUntil("the editor") { editors.openFiles.isNotEmpty() }
+        // Twice before the first read is over, as an impatient person does.
+        val reads = List(2) { openNode(project, dir, StoredNode(document))!! }
+        waitUntil("the editor") { reads.all { it.isCompleted } }
         val file = editors.openFiles.single() as LightVirtualFile
         assertEquals("orders #${document.docId}.json", file.name)
         assertFalse(file.isWritable)
         assertEquals("{\n  \"order\": {\"sku\": \"$sku\"},\n  \"n\": 1\n}", file.content.toString())
 
-        openNode(project, dir, StoredNode(document))
-        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        assertNull("nothing is read for a document an editor shows", openNode(project, dir, StoredNode(document)))
         assertSame(file, editors.openFiles.single())
     }
 

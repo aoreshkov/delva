@@ -5,6 +5,7 @@ import app.oreshkov.delva.intellij.store.DelvaStoresService
 import app.oreshkov.delva.intellij.store.DocumentEntry
 import app.oreshkov.delva.intellij.store.StoreAccessException
 import app.oreshkov.delva.intellij.store.StoreHit
+import com.intellij.notification.Notification
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.EDT
@@ -21,6 +22,7 @@ import com.intellij.platform.ide.progress.withBackgroundProgress
 import com.intellij.pom.Navigatable
 import com.intellij.testFramework.LightVirtualFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import java.nio.file.Path
 
@@ -42,18 +44,19 @@ internal data class StoredNode(
 
 /**
  * Opens [node] of the store in [dir] in a read-only JSON editor, or the editor already showing it: a document never
- * changes once stored, as a replacement gets an id of its own, so one already open is still current.
+ * changes once stored, as a replacement gets an id of its own, so one already open is still current. Returns the job that
+ * reads the node, or null when an editor already shows it.
  */
-internal fun openNode(project: Project, dir: Path, node: StoredNode) {
+internal fun openNode(project: Project, dir: Path, node: StoredNode): Job? {
     val shown = NodeEditors.Shown(dir, node.docId, node.nodePre)
     val editors = project.service<NodeEditors>()
     editors.find(shown)?.let {
         open(project, it)
-        return
+        return null
     }
     val stores = DelvaStoresService.getInstance(project)
     val name = nodeName(dir, node)
-    stores.launch {
+    return stores.launch {
         // Past the IDE's limit for code insight a JSON editor loses folding and highlighting, which a person reading a
         // document needs most; a larger one is better read with the command line.
         val maxChars = FileSizeLimit.getIntellisenseLimit("json")
@@ -69,7 +72,8 @@ internal fun openNode(project: Project, dir: Path, node: StoredNode) {
             if (text == null) {
                 notify(project, tooLargeMessage(name, node, maxChars), NotificationType.WARNING)
             } else {
-                open(project, editors.remember(shown, jsonFile(name, text)))
+                // Opened again while this read ran, the node may have an editor by now.
+                open(project, editors.find(shown) ?: editors.remember(shown, jsonFile(name, text)))
             }
         }
     }
@@ -88,7 +92,9 @@ internal class NodeNavigatable(
     private val dir: Path,
     private val node: StoredNode,
 ) : Navigatable {
-    override fun navigate(requestFocus: Boolean) = openNode(project, dir, node)
+    override fun navigate(requestFocus: Boolean) {
+        openNode(project, dir, node)
+    }
 
     override fun canNavigate(): Boolean = true
 
@@ -109,8 +115,15 @@ internal fun open(project: Project, file: VirtualFile) {
 }
 
 internal fun notify(project: Project, content: String, type: NotificationType) {
-    NotificationGroupManager.getInstance().getNotificationGroup("Delva").createNotification(content, type).notify(project)
+    notification(content, type).notify(project)
 }
+
+/**
+ * A notification that says [content] as plain text: the platform reads it as HTML, and a key, a directory or a store's
+ * own message can have `<` and `&` in it.
+ */
+internal fun notification(content: String, type: NotificationType): Notification =
+    NotificationGroupManager.getInstance().getNotificationGroup("Delva").createNotification(StringUtil.escapeXmlEntities(content), type)
 
 /**
  * The store's directory name, then the document's key, or its id in a store without document keys, then where the

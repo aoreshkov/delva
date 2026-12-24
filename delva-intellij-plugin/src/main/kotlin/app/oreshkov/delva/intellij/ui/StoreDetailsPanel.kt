@@ -89,6 +89,7 @@ internal class StoreDetailsPanel(private val project: Project) : BorderLayoutPan
             }
             withContext(Dispatchers.EDT) {
                 if (shown != dir) return@withContext
+                loading = null
                 when (content) {
                     is Loaded -> {
                         summary = content.summary
@@ -98,7 +99,7 @@ internal class StoreDetailsPanel(private val project: Project) : BorderLayoutPan
                         list.accessibleContext.accessibleName = documentsTitle(content.summary)
                         display(header(dir, content), documentsPane)
                     }
-                    is Failed -> display(failure(content.reason), null)
+                    is Failed -> displayFailure(content.reason)
                 }
             }
         }
@@ -110,23 +111,29 @@ internal class StoreDetailsPanel(private val project: Project) : BorderLayoutPan
     /** Whether the store holds documents past those listed. */
     val hasMore: Boolean get() = next != null
 
-    /** Lists the next page of documents. */
+    /** Whether a read is under way; a cancelled one no longer is. */
+    val isReading: Boolean get() = loading != null
+
+    /** Lists the next page of documents, unless a read is under way. */
     fun loadMore() {
         val dir = shown ?: return
         val after = next ?: return
-        if (loading?.isActive == true) return
+        if (isReading) return
         more.isEnabled = false
         loading = stores.launch {
             val page = try {
                 stores.backend.documents(dir, after, PAGE_SIZE)
             } catch (e: StoreAccessException) {
                 withContext(Dispatchers.EDT) {
-                    if (shown == dir) display(failure(e.message.orEmpty()), null)
+                    if (shown != dir) return@withContext
+                    loading = null
+                    displayFailure(e.message.orEmpty())
                 }
                 return@launch
             }
             withContext(Dispatchers.EDT) {
                 if (shown != dir || next != after) return@withContext
+                loading = null
                 documents.add(page.documents)
                 next = page.next
                 more.isEnabled = true
@@ -153,6 +160,12 @@ internal class StoreDetailsPanel(private val project: Project) : BorderLayoutPan
                 else notify(project, DelvaBundle.message("explorer.indexed.notExcluded", dir), NotificationType.WARNING)
             }
         }
+    }
+
+    /** Shows [reason] in place of the store, and has a screen reader say it, as the focus may be in what it replaces. */
+    private fun displayFailure(reason: String) {
+        display(failure(reason), null)
+        announce(this, reason)
     }
 
     private fun display(north: JComponent?, center: JComponent?) {

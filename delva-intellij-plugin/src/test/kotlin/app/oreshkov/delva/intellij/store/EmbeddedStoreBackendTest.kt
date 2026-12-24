@@ -3,6 +3,8 @@ package app.oreshkov.delva.intellij.store
 import app.oreshkov.delva.CreationOptions
 import app.oreshkov.delva.ExperimentalDelvaApi
 import app.oreshkov.delva.JsonStore
+import app.oreshkov.delva.SecondaryJsonStore
+import app.oreshkov.delva.StoreClosedException
 import app.oreshkov.delva.VectorField
 import app.oreshkov.delva.VectorMetric
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +19,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -263,16 +266,103 @@ class EmbeddedStoreBackendTest {
         assertTrue(filter.message, filter.message!!.startsWith("Invalid filter at "))
     }
 
+    /** A backend over [opened], which gets each store it opens, after [opening] ran with the number of stores before it. */
+    private fun recording(opened: MutableList<SecondaryJsonStore>, opening: (Int) -> Unit = {}) = EmbeddedStoreBackend { dir ->
+        val number = opened.size
+        JsonStore.openSecondary(dir).also {
+            opened += it
+            opening(number)
+        }
+    }
+
+    private fun assertClosed(store: SecondaryJsonStore) {
+        assertThrows(StoreClosedException::class.java) { store.refresh() }
+    }
+
     @Test
-    fun `opens a released store again on the next read`() = runBlocking {
+    fun `closes a store when it's released, and opens it again on the next read`() = runBlocking {
         val dir = temp.newFolder("store").toPath()
         JsonStore.create(dir).use { writer -> writer.insert("""{"n": 1}""") }
-        assertEquals(1, backend.info(dir).documents)
+        val opened = mutableListOf<SecondaryJsonStore>()
+        val recording = recording(opened)
+        recording.use {
+            repeat(2) { assertEquals(1, recording.info(dir).documents) }
+            assertEquals("kept open between reads", 1, opened.size)
 
-        backend.release(dir)
-        backend.release(dir)
-        backend.release(temp.root.toPath())
-        assertEquals(1, backend.info(dir).documents)
+            recording.release(dir)
+            assertClosed(opened.single())
+            recording.release(dir)
+            recording.release(temp.root.toPath())
+            assertEquals(1, recording.info(dir).documents)
+            assertEquals(2, opened.size)
+        }
+        assertClosed(opened.last())
+    }
+
+    @Test
+    fun `reads the store created in the place of another, with other options`() = runBlocking {
+        val dir = temp.newFolder("parent").toPath().resolve("store")
+        JsonStore.create(dir).use { writer -> writer.insert("""{"n": 1}""") }
+        val opened = mutableListOf<SecondaryJsonStore>()
+        recording(opened).use { recording ->
+            assertNull(recording.info(dir).documentKey)
+            // Windows may keep the names of files that are still open, and then no store can be created there.
+            assumeTrue("the store's directory can't be deleted while it's read", dir.toFile().deleteRecursively())
+
+            val gone = assertThrows(StoreAccessException::class.java) { runBlocking { recording.info(dir) } }
+            assertTrue(gone.message, gone.message!!.startsWith("There is no Delva store at"))
+            assertClosed(opened.single())
+
+            JsonStore.create(dir).close()
+            assertNull(recording.info(dir).documentKey)
+            assumeTrue("the store's directory can't be deleted while it's read", dir.toFile().deleteRecursively())
+            JsonStore.create(dir, CreationOptions(documentKey = "$.id")).use { writer -> writer.insert("""{"id": "a"}""") }
+            repeat(2) { assertEquals("$.id", recording.info(dir).documentKey) }
+            assertEquals(3, opened.size)
+            assertClosed(opened[1])
+        }
+    }
+
+    @Test
+    fun `a store opened by two reads at once is kept once, and the other is closed`() = runBlocking {
+        val dir = temp.newFolder("store").toPath()
+        JsonStore.create(dir).use { writer -> writer.insert("""{"n": 1}""") }
+        val opened = mutableListOf<SecondaryJsonStore>()
+        lateinit var racing: EmbeddedStoreBackend
+        // While the first read's store opens, another read opens its own.
+        racing = recording(opened) { if (it == 0) runBlocking { racing.info(dir) } }
+        racing.use {
+            assertEquals(1, racing.info(dir).documents)
+            assertEquals(2, opened.size)
+            assertClosed(opened[0])
+            assertEquals(1, racing.info(dir).documents)
+            assertEquals("the second is kept", 2, opened.size)
+        }
+        assertClosed(opened[1])
+    }
+
+    @Test
+    fun `a store that opens while the backend closes is closed too`() {
+        val dir = temp.newFolder("store").toPath()
+        JsonStore.create(dir).close()
+        val opened = mutableListOf<SecondaryJsonStore>()
+        lateinit var closing: EmbeddedStoreBackend
+        closing = recording(opened) { closing.close() }
+        assertThrows(IllegalStateException::class.java) { runBlocking { closing.info(dir) } }
+        assertClosed(opened.single())
+    }
+
+    @Test
+    fun `reports a hit that is past the end of the document its id now names`() {
+        val dir = temp.newFolder("store").toPath()
+        val hit = runBlocking {
+            JsonStore.create(dir).use { writer -> writer.insert("""{"a": [1, 2, {"deep": true}]}""") }
+            backend.search(dir, path("$.a[2]"), after = null, limit = 1).hits.single()
+        }
+        JsonStore.reset(dir)
+        runBlocking { JsonStore.open(dir).use { writer -> assertEquals(hit.docId, writer.insert("7").raw) } }
+        val e = assertThrows(StoreAccessException::class.java) { runBlocking { backend.readNode(dir, hit.docId, hit.nodePre, 1000) } }
+        assertEquals("Document ${hit.docId} no longer has what was listed. Refresh the store to list what it holds now.", e.message)
     }
 
     @Test

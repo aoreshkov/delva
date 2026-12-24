@@ -6,6 +6,7 @@ import app.oreshkov.clikit.CommandHandler
 import app.oreshkov.clikit.ExitStatus
 import app.oreshkov.clikit.InputSource
 import app.oreshkov.clikit.JsonWriter
+import app.oreshkov.clikit.StdoutState
 import app.oreshkov.clikit.field
 import app.oreshkov.clikit.writeObject
 import app.oreshkov.delva.BlockingReadableJsonStore
@@ -254,6 +255,9 @@ private fun CommandContext.printHits(result: SearchResult, ifNone: String? = nul
         while (true) {
             val page = result.nextPage() ?: break
             page.hits.forEach(writer::write)
+            // Nobody reads on, as after `| head`, or nothing more can be written: the program says which, and the rest
+            // of the store needn't be read for it.
+            if (io.stdoutState() != StdoutState.Written) return ExitStatus.OK
             cursor = page.cursor
         }
     }

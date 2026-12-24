@@ -1,12 +1,16 @@
 package app.oreshkov.delva.cli
 
+import app.oreshkov.clikit.BinaryInput
 import app.oreshkov.clikit.ExitStatus
 import app.oreshkov.clikit.Program
+import app.oreshkov.clikit.TerminalIo
 import app.oreshkov.clikit.testing.RecordingTerminalIo
 import app.oreshkov.clikit.testing.RunResult
 import app.oreshkov.clikit.testing.record
 import app.oreshkov.delva.JsonStore
 import app.oreshkov.delva.Normalization
+import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.ExperimentalPathApi
@@ -112,6 +116,45 @@ class WriteCommandsTest {
         assertContains(missing.stderr, "no such file")
         assertEquals(1, ids(missing).size)
         assertEquals(ExitStatus.USAGE, program.record("insert", "-", "-").status)
+    }
+
+    @Test
+    fun `a file that opens but can't be read is reported by name, and the others go in`() {
+        initialized()
+        // On Linux a directory opens, and fails at the first read; elsewhere it doesn't open, which ends the same.
+        val directory = root.resolve("nested").createDirectories()
+        val good = file("good.json", """{"ok":true}""")
+        val other = file("other.json", """{"ok":1}""")
+        val result = run("insert", good.toString(), directory.toString(), other.toString())
+        assertEquals(ExitStatus.NO_INPUT, result.status, result.stderr)
+        assertEquals(2, ids(result).size, result.stdout)
+        assertContains(result.stderr, "error: $directory: ")
+        assertEquals("2\n", run("search", "path", "$", "--scan", "--count").stdout)
+
+        // Nothing of the file that failed is there, even where what was read of it is a whole document.
+        val broken = object : InputStream() {
+            private val start = "12".byteInputStream()
+            override fun read(): Int = start.read().also { if (it < 0) throw IOException("the disk is gone") }
+        }
+        val io = object : TerminalIo by RecordingTerminalIo(), BinaryInput {
+            override val stdin: InputStream = broken
+        }
+        val cut = program.run(arrayOf("insert", "-", good.toString(), "--json"), io)
+        assertEquals(ExitStatus.NO_INPUT, cut)
+        assertEquals("3\n", run("search", "path", "$", "--scan", "--count").stdout)
+    }
+
+    @Test
+    fun `compare leaves out ignored keys, and looks at types when asked`() {
+        initialized()
+        val a = file("a.json", """{"a":1,"in":{"at":"t1"}}""")
+        val b = file("b.json", """{"a":1,"in":{"at":"t2"}}""")
+        val (v1, v2) = ids(run("insert", a.toString(), b.toString()))
+        val typed = ids(run("insert", a.toString(), "-t", "$.in=Entry")).single()
+        assertEquals(ExitStatus.FAILURE, run("compare", "$v1", "$v2").status)
+        assertEquals(ExitStatus.OK, run("compare", "$v1", "$v2", "--ignore-key", "at").status)
+        assertEquals(ExitStatus.OK, run("compare", "$v1", "$typed").status)
+        assertEquals(ExitStatus.FAILURE, run("compare", "$v1", "$typed", "--types").status)
     }
 
     @Test
