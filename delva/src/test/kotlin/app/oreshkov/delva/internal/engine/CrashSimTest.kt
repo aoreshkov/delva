@@ -59,6 +59,7 @@ class CrashSimTest {
         var searches = 0
         var flushes = 0L
         var outOfOrder = 0
+        var crashedRecovering = 0
     }
 
     @Test
@@ -76,7 +77,7 @@ class CrashSimTest {
             }
         }
         println(
-            "crash simulation: ${stats.scenarios} scenarios, ${stats.cycles} crashes (${stats.crashedMidway} during work, ${stats.outOfOrder} with out-of-order writeback), " +
+            "crash simulation: ${stats.scenarios} scenarios, ${stats.cycles} crashes (${stats.crashedMidway} during work, ${stats.outOfOrder} with out-of-order writeback, ${stats.crashedRecovering} again while recovering), " +
                 "${stats.acknowledged} acknowledged inserts, ${stats.committedUnacknowledged} committed without acknowledgement, ${stats.searches} searches, ${stats.flushes} flushes",
         )
     }
@@ -140,6 +141,17 @@ class CrashSimTest {
             if (outOfOrder) stats.outOfOrder++
             fs.crash(random, pages = outOfOrder)
             stats.cycles++
+            // Power that fails again while the store recovers from the first crash.
+            if (random.nextInt(3) == 0) {
+                fs.crashAfter(random.nextLong(1, RECOVERY_CALLS))
+                try {
+                    Engine.open(TestEngines.DIR, options, fs).close()
+                } catch (e: Exception) {
+                    if (!fs.isDown) throw e
+                }
+                if (fs.isDown) stats.crashedRecovering++
+                fs.crash(random, pages = random.nextInt(3) == 0)
+            }
 
             Engine.open(TestEngines.DIR, options, fs).use { reopened ->
                 val visible = reopened.documents()
@@ -225,5 +237,8 @@ class CrashSimTest {
 
     private companion object {
         const val CYCLES = 3
+
+        /** About as many disk calls as opening one of these stores after a crash takes. */
+        const val RECOVERY_CALLS = 60L
     }
 }

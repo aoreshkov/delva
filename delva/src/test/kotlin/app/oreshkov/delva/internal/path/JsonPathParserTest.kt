@@ -80,7 +80,9 @@ class JsonPathParserTest {
 
     @Test
     fun `the security limits are enforced when compiling`() {
-        message("$" + ".a".repeat(JsonPathParser.MAX_LENGTH))
+        // One long name, so that no other limit applies.
+        assertTrue("characters" in message("$." + "a".repeat(JsonPathParser.MAX_LENGTH - 1)))
+        JsonPath.compile("$." + "a".repeat(JsonPathParser.MAX_LENGTH - 2))
         // The filter is one level, each pair of parentheses another.
         fun nested(parens: Int) = "$[?" + "(".repeat(parens) + "@" + ")".repeat(parens) + "]"
         assertTrue("nest" in message(nested(JsonPathParser.MAX_NESTING)))

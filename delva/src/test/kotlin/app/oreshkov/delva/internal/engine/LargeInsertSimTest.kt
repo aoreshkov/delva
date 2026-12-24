@@ -132,7 +132,7 @@ class LargeInsertSimTest {
             stats.syncs += store?.largeLaneSyncs ?: 0L
         }
         if (fs.isDown) stats.crashedMidway++
-        fs.crash(random)
+        fs.crash(random, pages = random.nextInt(3) == 0)
 
         val inserted = work.flatMap { step -> listOfNotNull(step.takeIf { it is Step.Large || it is Step.Small || it is Step.Nested }, (step as? Step.Nested)?.inner) }
             .filter { it !is Step.Rejected && it !is Step.Failing }.map { it.json }.toSet()

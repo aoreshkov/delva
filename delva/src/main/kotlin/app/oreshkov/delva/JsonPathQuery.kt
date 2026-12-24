@@ -126,7 +126,7 @@ public enum class ScanPolicy {
 }
 
 /** How a JSONPath search finds its candidate documents, as [JsonStore.explain] reports it. */
-public class QueryPlan internal constructor(
+public class QueryPlan @DelvaImplementationApi constructor(
     /** True when no index term narrows the search, so it reads every visible document (or is rejected). */
     public val fullScan: Boolean,
     /**

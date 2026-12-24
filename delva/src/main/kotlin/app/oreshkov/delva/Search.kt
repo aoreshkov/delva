@@ -32,7 +32,7 @@ public interface SearchResult : AutoCloseable {
 }
 
 /** One page of hits. */
-public class SearchPage internal constructor(
+public class SearchPage @DelvaImplementationApi constructor(
     /** The page's hits, in the search's order. */
     public val hits: List<SearchHit>,
     /**
@@ -45,7 +45,7 @@ public class SearchPage internal constructor(
 }
 
 /** One page of the objects of a type, from [JsonStore.objectsOfTypePage]. */
-public class TypePage internal constructor(
+public class TypePage @DelvaImplementationApi constructor(
     /** The objects, in `(docId, nodePre)` order. */
     public val nodes: List<NodeRef>,
     /** Where [JsonStore.objectsOfTypePage] resumes after this page; null when no objects of the type were left. */

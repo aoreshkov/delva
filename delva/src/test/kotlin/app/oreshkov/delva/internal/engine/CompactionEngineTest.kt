@@ -261,18 +261,27 @@ class CompactionEngineTest {
     fun `closing stops a throttled background compaction, and the store opens cleanly`() {
         val fs = SimulatedFileSystemIo()
         val expected: Map<Long, String>
-        Engine.open(dir, options(background = true, compaction = CompactionOptions(bytesPerSecond = 1, minMergeSegments = 2)), fs).use { store ->
+        val store = Engine.open(dir, options(background = true, compaction = CompactionOptions(bytesPerSecond = 1, minMergeSegments = 2)), fs)
+        try {
             repeat(30) { store.insert(doc(it), types) }
             store.flush()
             expected = store.documents()
+            // A merge writes its segment to a temporary file; at a byte a second, it is still at it when the store closes.
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+            while (fs.files().none { it.fileName.toString().endsWith(".tmp") }) {
+                assertTrue(System.nanoTime() < deadline, "no compaction started")
+                Thread.sleep(1)
+            }
+        } finally {
+            val start = System.nanoTime()
+            store.close()
+            assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(30), "closing waited for the compaction")
         }
         fs.restart()
-        val start = System.nanoTime()
         Engine.open(dir, options(compaction = CompactionOptions(enabled = false)), fs).use { store ->
             assertEquals(expected, store.documents())
             assertTrue(fs.files().none { it.fileName.toString().endsWith(".tmp") }, "no temporary files: ${fs.files()}")
         }
-        assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(30))
     }
 
     @Test

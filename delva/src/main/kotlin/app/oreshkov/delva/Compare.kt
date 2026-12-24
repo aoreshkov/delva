@@ -160,7 +160,7 @@ public enum class DifferenceKind {
  * SPEC.md §9.3, `$` being the compared values), what [kind] of difference, and the values involved: [left] is null for
  * [DifferenceKind.ADDED], [right] for [DifferenceKind.REMOVED].
  */
-public class Difference internal constructor(
+public class Difference @DelvaImplementationApi constructor(
     public val path: String,
     public val kind: DifferenceKind,
     public val left: DiffValue?,
@@ -175,7 +175,7 @@ public class Difference internal constructor(
 }
 
 /** A value a [Difference] involves. */
-public class DiffValue internal constructor(
+public class DiffValue @DelvaImplementationApi constructor(
     /** The stored node, or null for a value given as JSON. */
     public val node: NodeRef?,
     /** The value as JSON (SPEC.md §5), cut to its first `maxValueBytes` bytes on a character boundary when [truncated]. */

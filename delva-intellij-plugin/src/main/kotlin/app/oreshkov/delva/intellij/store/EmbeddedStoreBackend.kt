@@ -353,7 +353,7 @@ internal class EmbeddedStoreBackend(
      * created with other options, is in its place. One that never will again, for that or because its store is gone, is
      * closed: kept, it would hold on to deleted files, and fail each read of a store created there later.
      */
-    private fun caughtUp(dir: Path, cached: SecondaryJsonStore): Boolean = try {
+    private suspend fun caughtUp(dir: Path, cached: SecondaryJsonStore): Boolean = try {
         cached.refresh()
         true
     } catch (_: CreationOptionsMismatchException) {

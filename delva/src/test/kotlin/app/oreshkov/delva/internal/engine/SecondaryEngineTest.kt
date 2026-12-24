@@ -431,9 +431,12 @@ class SecondaryEngineTest {
 
     @Test
     fun `a refresh that fails on one of several new files leaves the next one a whole view`() {
-        val random = Random(15)
-        for (failAt in 1..4) {
+        // One insert that fills several files: its COMMIT comes after the MANIFESTs that list them, so one that names a
+        // file the secondary doesn't know would be taken for unfinished.
+        for (failAt in generateSequence(1) { it + 1 }) {
+            val random = Random(failAt)
             val fs = SimulatedFileSystemIo()
+            var failed = false
             val options = options(log = SecondaryFixtures.SMALL_LOG)
             Engine.open(dir, options, fs).use { writer ->
                 writer.insert(doc(random, 0))
@@ -442,23 +445,31 @@ class SecondaryEngineTest {
                     private val process = fs.process()
 
                     override fun open(path: Path, mode: OpenMode): FileIo {
-                        if (path.parent.fileName.toString() == LogFiles.DATA_DIR && remaining > 0 && --remaining == 0) throw IOException("Too many open files")
+                        val directory = path.parent.fileName.toString()
+                        if ((directory == LogFiles.DATA_DIR || directory == LogFiles.CONTROL_DIR) && remaining > 0 && --remaining == 0) {
+                            failed = true
+                            throw IOException("Too many open files")
+                        }
                         return process.open(path, mode)
                     }
                 }
                 SecondaryEngine.open(dir, failing, SimulatedFileSystemIo()) { creation -> EngineOptions(creation, options.store) }.use { secondary ->
-                    repeat(30) { writer.insert(doc(random, 1 + it, big = true)) }
+                    writer.insert("""{"all":true,"items":[${(1..4000).joinToString(",") { random.nextLong().toString() }}]}""")
                     remaining = failAt
                     try {
                         secondary.refresh()
                     } catch (e: IOException) {
                         assertEquals("Too many open files", generateSequence<Throwable>(e) { it.cause }.last().message)
                     }
-                    assertEquals(0, remaining, "file $failAt was opened")
+                    remaining = -1
                     secondary.refresh()
                     assertEquals(writer.documents(), secondary.documents(), "failed at file $failAt")
                     assertTrue(secondary.verify().intact)
                 }
+            }
+            if (!failed) {
+                assertTrue(failAt > 4, "the insert filled ${failAt - 1} files")
+                break
             }
         }
     }

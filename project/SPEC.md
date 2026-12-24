@@ -83,12 +83,14 @@ when the store has it ([2.1](#21-strings)). `T` is the fragment size the store w
 | maximum string length | bytes of one string value | unlimited |
 | maximum number length | characters of one number | `min(4096, max(T/4, 64))`, so 4 KiB |
 | maximum document key length | bytes of a document's key ([3.3](#33-document-keys)) | 1024, fixed |
-| maximum combining run | with NFC normalization ([2.1](#21-strings)): code points in a row, in the normalized form of a key or string, that are combining marks (general category Mn, Mc or Me) or Hangul vowel and final jamo (U+1160–U+11FF, U+D7B0–U+D7FF) | 30, fixed |
+| maximum combining run | with NFC normalization ([2.1](#21-strings)): code points in a row, in the normalized form of a key or string, that are combining marks (general category Mn, Mc or Me), Hangul vowel and final jamo (U+1160–U+11FF, U+D7B0–U+D7FF) or the Kirat Rai vowel signs U+16D67 and U+16D68 | 30, fixed |
+| maximum repetition of long keys | bytes one document may add to the index by repeating keys: an element of an array that is a member's value is indexed under the member's key ([15](#15-index-terms)), and each element under an indexed key of more than 256 bytes counts the key's length | 256 MiB, fixed |
 
 A key and a number are each stored whole within one fragment, so their limits follow from `T` and can't be raised
 past it; a string value of any length is stored in chunks and is limited only by the maximum string length. A document
 key is held in the key index and in its cursors, so its limit is fixed. The combining run is the bound of the Unicode
-Stream-Safe Text Format (UAX #15): only text stacked with marks goes past it, and it keeps normalizing linear.
+Stream-Safe Text Format (UAX #15): only text stacked with marks goes past it, and it keeps normalizing linear. The
+repetition of long keys is limited because a small document could otherwise fill gigabytes of index.
 
 ## 2. Values and equality
 
@@ -554,6 +556,7 @@ without the other.
   document the search reads once the caller is cancelled, however many documents lie between two hits; a vector
   search stops within a few hundred vectors or candidates read. A result's iterator and pages can't be cancelled: a
   search read through them runs on to its next hit or its end.
+- A cancelled comparison stops early too, wherever in the two values it is.
 - A store directory is used by one open writer at a time (secondaries, [8.1](#81-secondaries), don't count); opening it
   again fails with `StoreLockedException`, which
   names the process that has it open — its pid, start time and host — when that process recorded itself. The record
@@ -563,6 +566,9 @@ without the other.
   until the store is closed and opened again, which recovers every operation that became durable. A write or sync
   that fails while the store closes makes `close` throw `EngineFailedException`. A failed sync is never retried,
   because the data it covered can't be trusted afterwards.
+- A temporary file holds what an insert of a very wide object, or a comparison with a large JSON value, doesn't keep in
+  memory. When one can't be written or read, only that call fails, with `TemporaryFileException`, and nothing of its
+  document becomes visible.
 - Opening a store whose stored data is damaged in a way that could hide acknowledged operations fails with
   `CorruptionException`. Damage confined to one document's stored content doesn't stop the store from opening;
   reading the damaged part fails with `CorruptionException`, and searches may miss matches inside it.
@@ -639,7 +645,8 @@ sizes of the values.
 
 A member left out counts as absent in both objects. An array element at an ignored path is neither compared nor
 counted, even when only one of the arrays has it; the other elements keep their indexes. A path that selects nothing
-has no effect; ignoring `$` makes any two values equal.
+has no effect; ignoring `$` makes any two values equal. In a store with normalization ([2.1](#21-strings)), ignored
+keys and the names in ignored paths are normalized before they are compared.
 
 A stored node is always equal to itself.
 
@@ -727,14 +734,16 @@ insertion order.
 In a store with normalization ([2.1](#21-strings)), the names and string literals of a query, `match` and `search`
 patterns included, are normalized before it runs.
 
-Evaluating a compiled query never fails because of the query, with three exceptions that keep evaluation bounded; all
+Evaluating a compiled query never fails because of the query, with four exceptions that keep evaluation bounded; all
 throw `QueryLimitException`:
 
 - a `match` or `search` whose regular expression takes more than 16 000 000 steps (characters read, counting every
-  re-read while backtracking);
+  re-read while backtracking, and one for each try of a branch, or of a repeated `^` or `$`, that can match nothing);
 - a `match` or `search` on a string of more than 16 MiB of UTF-8;
 - a `match` or `search` whose regular expression runs out of stack, which the JDK's matcher can do on a long string
-  (it recurses once per repetition of a group: `(a|b)*` on a string of about 100 000 characters).
+  (it recurses once per repetition of a group: `(a|b)*` on a string of about 100 000 characters);
+- a filter that visits more than 100 000 000 nodes to test one value, as nested queries that select the same nodes over
+  and over do.
 
 Memory is otherwise independent of the size of the documents and of the values selected.
 
@@ -787,8 +796,9 @@ children of a node at a fixed path, and postings whose path hash ([16](#16-path-
 out: a document whose matching objects all sit elsewhere isn't read at all. `explain` reports the path as `within`.
 
 A term that the store's index controls ([4.1](#41-query)) leave out requires nothing. A range that more than 1 048 576
-documents satisfy fails the search with `QueryRejectedException` (`RANGE_TOO_WIDE`), or requires nothing when a scan
-is allowed.
+documents satisfy, or that takes the ranges of one search past 4 194 304 documents together, fails the search with
+`QueryRejectedException` (`RANGE_TOO_WIDE`), or requires nothing when a scan is allowed. A document counts once for a
+range, however many of its values lie in it.
 
 A query that requires no term fails with `QueryRejectedException` (`NEEDS_SCAN`) unless `scan` is `ALLOW_SCAN`, which evaluates it
 on every visible document. `explain(query)` tells without running the search whether it would scan, and which terms

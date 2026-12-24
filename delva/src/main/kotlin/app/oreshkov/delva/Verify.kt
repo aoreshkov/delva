@@ -23,7 +23,10 @@ public fun interface VerifyProgress {
 
 /** What kind of structure a [VerifyIssue] was found in. */
 public enum class VerifyIssueKind {
-    /** A file the store's metadata lists is missing, too short, or has no valid header. */
+    /**
+     * A file the store's metadata lists is missing, too short, or has no valid header, or a compression dictionary is
+     * missing or damaged, which makes the documents compressed with it unreadable.
+     */
     FILE,
 
     /** A log record's frame or body is damaged: its checksum, its framing or its fields. */
@@ -57,7 +60,7 @@ public enum class VerifyIssueKind {
  * One problem [JsonStore.verify] found. [location] names the file and byte position, as [CorruptionException.location]
  * does; [damagedBytes] is how many bytes the damage spans where that's known, and 0 otherwise.
  */
-public class VerifyIssue internal constructor(
+public class VerifyIssue @DelvaImplementationApi constructor(
     /** What kind of data is damaged. */
     public val kind: VerifyIssueKind,
     public val location: String,
@@ -78,7 +81,7 @@ public class VerifyIssue internal constructor(
  * What [JsonStore.verify] read and what it found. A store is intact when [issues] is empty; every issue names data that
  * reads would fail on, not a reason to stop using the store, which keeps serving everything else.
  */
-public class VerifyReport internal constructor(
+public class VerifyReport @DelvaImplementationApi constructor(
     /** How many files were read. */
     public val filesChecked: Int,
     /** How many bytes of those files were read and checked. */

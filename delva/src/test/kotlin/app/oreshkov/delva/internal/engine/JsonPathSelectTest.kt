@@ -4,6 +4,7 @@ import app.oreshkov.delva.CreationOptions
 import app.oreshkov.delva.InvalidJsonPathException
 import app.oreshkov.delva.JsonPath
 import app.oreshkov.delva.JsonPathTemplate
+import app.oreshkov.delva.DocId
 import app.oreshkov.delva.NodeRef
 import app.oreshkov.delva.QueryLimitException
 import app.oreshkov.delva.StoreOptions
@@ -279,6 +280,22 @@ class JsonPathSelectTest {
             store.select(NodeRef(wide, 0), JsonPath.compile("$[?@[0] == 59999]")).use { assertEquals(1, it.iterator().asSequence().count()) }
             // Outside a filter the caller sees every node, and ends it whenever they like.
             store.select(NodeRef(docId, 0), JsonPath.compile("$..*..*")).use { assertEquals(299 * 298 / 2, it.iterator().asSequence().count()) }
+        }
+    }
+
+    @Test
+    fun `match and search read strings of 16 MiB and none longer`() {
+        TestEngines.open(options(64 * 1024)).use { store ->
+            // Told by its first character, so that the steps a pattern may take don't matter.
+            fun select(docId: DocId, function: String) = store.select(NodeRef(docId, 0), JsonPath.compile("$[?$function]")).use { it.iterator().asSequence().count() }
+            val limit = store.insert("""["${"a".repeat(16 shl 20)}"]""")
+            assertEquals(1, select(limit, "search(@, 'a')"))
+            assertEquals(0, select(limit, "match(@, 'b.*')"))
+            val longer = store.insert("""["${"a".repeat((16 shl 20) + 1)}"]""")
+            for (function in listOf("search(@, 'a')", "match(@, 'b.*')")) {
+                val e = assertFailsWith<QueryLimitException>(function) { select(longer, function) }
+                assertTrue("strings of at most" in e.message!!, e.message)
+            }
         }
     }
 

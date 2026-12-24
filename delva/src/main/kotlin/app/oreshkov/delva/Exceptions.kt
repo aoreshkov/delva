@@ -222,7 +222,10 @@ public class QueryRejectedException(
     public val reason: Reason,
     /** What the store found, without the `Query rejected: ` prefix of the message and without a remedy. */
     public val detail: String,
-    /** The text of the refused JSONPath query, without its document filter; null for a key–value search. */
+    /**
+     * The text of the refused JSONPath query, without its document filter; for a vector search, that of its document
+     * filter; null for a key–value search.
+     */
     public val query: String?,
 ) : DelvaException("Query rejected: $detail") {
 
@@ -293,6 +296,6 @@ public class ResultTooLargeException(public val maxChars: Int) : DelvaException(
 
 /**
  * Evaluating a JSONPath query exceeded one of the limits that keep evaluation bounded (SPEC.md §10.2), such as the steps
- * a regular expression of `match` or `search` may take.
+ * a regular expression of `match` or `search` may take or the nodes a filter may visit.
  */
 public class QueryLimitException(detail: String) : DelvaException("Query limit exceeded: $detail")

@@ -106,6 +106,7 @@ class CompressionEngineTest {
 
     @Test
     fun `when a dictionary a document needs is missing, only that document fails to read`() {
+        var dictionaries = 0
         val fs = SimulatedFileSystemIo()
         val options = options()
         Engine.open(dir, options, fs).use { store ->
@@ -113,6 +114,7 @@ class CompressionEngineTest {
             for (i in 0 until 400) store.insert(doc(i))
             store.flush()
             assertTrue(store.codecs.dictionaryCount > 0)
+            dictionaries = store.codecs.dictionaryCount
         }
         val removed = dictionaryFiles(fs).first()
         val id = DictionaryFiles.parseName(removed.fileName.toString())!!
@@ -122,16 +124,19 @@ class CompressionEngineTest {
         Engine.open(dir, options, fs).use { store ->
             assertTrue(id in listedDictionaries(fs), "the dictionary stays listed")
             assertEquals(doc(0), read(store, 0), "a document that needs no dictionary still reads")
-            val failures = (1 until 400).count { i ->
+            val failed = (1 until 400).filter { i ->
                 try {
-                    read(store, i)
+                    assertEquals(doc(i), read(store, i))
                     false
                 } catch (e: CorruptionException) {
                     assertTrue("dictionary $id is damaged" in e.message!!, e.message)
                     true
                 }
             }
-            assertTrue(failures > 0, "no document needed the damaged dictionary")
+            // Documents alike are each compressed with the dictionary current when they came: one stretch of them has it.
+            assertTrue(failed.isNotEmpty(), "no document needed the damaged dictionary")
+            assertEquals((failed.first()..failed.last()).toList(), failed)
+            assertEquals(dictionaries == 1, failed.last() == 399, "$dictionaries dictionaries")
         }
     }
 

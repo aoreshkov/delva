@@ -276,7 +276,7 @@ class EmbeddedStoreBackendTest {
     }
 
     private fun assertClosed(store: SecondaryJsonStore) {
-        assertThrows(StoreClosedException::class.java) { store.refresh() }
+        assertThrows(StoreClosedException::class.java) { runBlocking { store.refresh() } }
     }
 
     @Test

@@ -1,5 +1,6 @@
 package app.oreshkov.delva.internal.path
 
+import app.oreshkov.delva.InvalidJsonPathException
 import app.oreshkov.delva.testkit.json.JsonText
 import app.oreshkov.delva.testkit.json.OArr
 import app.oreshkov.delva.testkit.json.OBool
@@ -10,8 +11,8 @@ import app.oreshkov.delva.testkit.json.OracleJson
 import app.oreshkov.delva.testkit.oracle.JsonPath
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
-import kotlin.test.fail
 
 /**
  * The JSONPath Compliance Test Suite (`src/test/resources/jsonpath-cts`, pinned in `SOURCE.txt`) against the paths of
@@ -45,8 +46,9 @@ class JsonPathComplianceTest {
         val invalid = cases.filter { it.invalid }
         assertTrue(invalid.size > 200, "the suite has ${invalid.size} invalid selectors")
         for (case in invalid) {
-            if (runCatching { SingularPath.parse(case.selector) }.isSuccess) fail("engine accepts invalid '${case.selector}' (${case.name})")
-            if (runCatching { JsonPath.parse(case.selector) }.isSuccess) fail("oracle accepts invalid '${case.selector}' (${case.name})")
+            assertFailsWith<InvalidJsonPathException>("engine on '${case.selector}' (${case.name})") { SingularPath.parse(case.selector) }
+            assertFailsWith<InvalidJsonPathException>("engine's queries on '${case.selector}' (${case.name})") { app.oreshkov.delva.JsonPath.compile(case.selector) }
+            assertFailsWith<IllegalArgumentException>("oracle on '${case.selector}' (${case.name})") { JsonPath.parse(case.selector) }
         }
     }
 

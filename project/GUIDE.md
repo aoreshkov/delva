@@ -397,5 +397,6 @@ Two opt-in markers qualify the API within a release:
   unchanged, and the [changelog](../CHANGELOG.md) says when.
 - `@DelvaImplementationApi` marks the interfaces that are Delva's to implement: `ReadableJsonStore`, `JsonStore`,
   `SecondaryJsonStore`, their blocking faces, `SearchResult`, `SearchHit`, `VectorSearchResult`, `VectorHit`,
-  `SelectResult` and `SelectedNode`. Calling them needs no opt-in. Implementing one, as a test fake does, needs `@OptIn(DelvaImplementationApi::class)`, because
-  minor releases add members to them.
+  `SelectResult` and `SelectedNode`; and the constructors of what they return, such as `SearchPage` and `QueryPlan`.
+  Calling the interfaces needs no opt-in. Implementing one, or constructing a result for it to return, as a test fake
+  does, needs `@OptIn(DelvaImplementationApi::class)`, because minor releases add members and parameters to them.

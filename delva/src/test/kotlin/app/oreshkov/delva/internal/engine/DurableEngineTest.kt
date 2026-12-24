@@ -3,6 +3,7 @@ package app.oreshkov.delva.internal.engine
 import app.oreshkov.delva.CorruptionException
 import app.oreshkov.delva.CreationOptions
 import app.oreshkov.delva.CreationOptionsMismatchException
+import app.oreshkov.delva.DocId
 import app.oreshkov.delva.DocumentRejectedException
 import app.oreshkov.delva.Durability
 import app.oreshkov.delva.EngineFailedException
@@ -139,6 +140,55 @@ class DurableEngineTest {
             fs.restart()
             Engine.open(dir, options(64, 1 shl 20), fs).use { reopened ->
                 assertEquals(setOf(first), reopened.documents().keys, target)
+            }
+        }
+    }
+
+    @Test
+    fun `a failed sync while flushing, merging or reclaiming loses nothing`() {
+        val options = EngineOptions(
+            CreationOptions(fragmentBytes = 64), StoreOptions(encoderBudgetBytes = 4096), sorterBytes = 4096, keySeed = 7,
+            smallInsertThreshold = 1L shl 20, backgroundFlush = false, segmentBlockBytes = 256,
+            log = LogOptions(laneFileBytes = 4096, controlFileBytes = 4096, preallocateBytes = 0, writeBufferBytes = 4096),
+            compaction = CompactionOptions(bytesPerSecond = 0, minMergeSegments = 100), reclaim = ReclaimOptions(maxLiveRatio = 0.9, bytesPerSecond = 0),
+        )
+        val merging = EngineOptions(
+            options.creation, options.store, sorterBytes = 4096, keySeed = 7, smallInsertThreshold = 1L shl 20, backgroundFlush = false,
+            segmentBlockBytes = 256, log = options.log, compaction = CompactionOptions(bytesPerSecond = 0, minMergeSegments = 2), reclaim = options.reclaim,
+        )
+        val flush: (Engine) -> Unit = { it.flush() }
+        val compact: (Engine) -> Unit = { it.flush(); it.compact() }
+        val reclaim: (Engine) -> Unit = { it.flush(); it.compact(); it.reclaim() }
+        for ((target, opened, action) in listOf(
+            Triple("posting", options, flush), Triple("frag-", options, flush), Triple("deleted-", options, flush), Triple("MANIFEST-", options, flush),
+            Triple("posting", merging, compact), Triple("lane-G", options, reclaim),
+        )) {
+            for (seed in 0 until 4) {
+                val label = "$target, merging ${opened === merging}, seed $seed"
+                val fs = SimulatedFileSystemIo(isWindows = seed % 2 == 1)
+                val expected = HashMap<Long, String>()
+                val store = Engine.open(dir, opened, fs)
+                repeat(3) { round ->
+                    repeat(20) { i -> doc(i, round).let { expected[store.insert(it).raw] = it } }
+                    if (round < 2) store.flush()
+                }
+                val deleted = expected.keys.filter { it % 5 != 0L }
+                store.deleteAll(deleted.map(::DocId))
+                expected -= deleted.toSet()
+                var failed = false
+                fs.failNextForce { path -> path.fileName.toString().startsWith(target).also { if (it) failed = true } }
+                runCatching { action(store) }
+                assertTrue(failed, "$label: no sync failed")
+                // A store that carries on must keep what it acknowledges.
+                runCatching { store.insert(doc(99)).raw }.onSuccess { expected[it] = doc(99) }
+                runCatching { store.close() }
+                fs.crash(Random(seed), pages = seed >= 2)
+                Engine.open(dir, opened, fs).use { reopened ->
+                    assertEquals(expected, reopened.documents(), label)
+                    assertEquals(emptyList(), reopened.verify().issues, label)
+                    reclaim(reopened)
+                    assertEquals(expected, reopened.documents(), label)
+                }
             }
         }
     }

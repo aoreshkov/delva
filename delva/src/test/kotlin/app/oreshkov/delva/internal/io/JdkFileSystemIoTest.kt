@@ -24,6 +24,7 @@ import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -48,6 +49,15 @@ class JdkFileSystemIoTest {
         } finally {
             dir.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun `directories for temporary files are their owner's alone`() = withTempDir { dir ->
+        val io = JdkFileSystemIo(ownerOnly = true)
+        val scratch = dir.resolve("a").resolve("b")
+        io.createDirectories(scratch)
+        assertTrue(Files.isDirectory(scratch))
+        if (!io.isWindows) assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(scratch)))
     }
 
     @Test

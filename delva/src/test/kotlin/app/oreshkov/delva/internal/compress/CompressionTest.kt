@@ -111,6 +111,16 @@ class CompressionTest {
             } catch (_: CorruptionException) {
             }
         }
+        // A length that isn't the payload's, however near.
+        for (delta in -3..3) {
+            val bytes = good.copyOf()
+            LittleEndian.putInt(bytes, codecAt + 3, payload.size + delta)
+            if (delta == 0) {
+                decode(bytes).inflate(codecs, GrowableBytes(0), "test")
+            } else {
+                assertFailsWith<CorruptionException>("$delta bytes") { decode(bytes).inflate(codecs, GrowableBytes(0), "test") }
+            }
+        }
         // Truncated stream, unknown codec, NONE with a dictionary or a wrong length, DEFLATE with a dictionary id, too long.
         val truncated = good.copyOf()
         LittleEndian.putInt(truncated, 4, LittleEndian.getInt(good, 4) - 5)

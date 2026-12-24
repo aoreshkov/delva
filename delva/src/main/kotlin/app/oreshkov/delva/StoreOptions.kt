@@ -27,7 +27,8 @@ package app.oreshkov.delva
  *   twice the store's [CreationOptions.fragmentBytes].
  * - [maxDepth], [maxDocumentBytes], [maxStringBytes]: limits of SPEC.md §1.3; a document over one of them is rejected
  *   with [RejectReason.LIMIT_EXCEEDED].
- * - [ioParallelism]: threads for the suspending operations of [JsonStore].
+ * - [ioParallelism]: threads for the suspending operations of [JsonStore]. Inserts that read a stream run on as many
+ *   again, so that slow streams hold up nothing else.
  * - [durability]: when acknowledged writes are synced to disk.
  * - [compression]: compress fragment payloads. Each payload records how it was stored, so a store written with
  *   compression reads back with it off and the other way round; the option only chooses what new writes do.

@@ -245,6 +245,27 @@ class ReclaimEngineTest {
     }
 
     @Test
+    fun `a search closed after its store deletes nothing`() {
+        val fs = SimulatedFileSystemIo()
+        val store = Engine.open(dir, options(), fs)
+        val docIds = (0 until 120).map { store.insert(doc(it), types).raw }
+        store.flush()
+        val search = store.search(KeyValueQuery("all", JsonQueryValue.Bool(true), ResultMode.WHOLE_DOCUMENT, limit = 5))
+        store.deleteAll(docIds.drop(5).map { DocId(it) })
+        store.flush()
+        store.compact()
+        assertTrue(store.reclaim() > 0)
+        val listed = store.files.listed().map { it.fileNo }.toSet()
+        store.close()
+        // The directory may be another process's store by now, which reclaims what this one left when it opens.
+        val left = laneFiles(fs)
+        assertTrue(left.any { LogFiles.parseLane(it.fileName.toString())!!.first !in listed }, "no retired file is left")
+        search.close()
+        assertEquals(left, laneFiles(fs))
+        Engine.open(dir, options(), fs).use { assertEquals(docIds.take(5), it.documents().keys.sorted()) }
+    }
+
+    @Test
     fun `a crash at any disk call of a reclamation loses nothing and leaves no reclaimed files behind`() {
         for (windows in listOf(false, true)) {
             for (durability in listOf(Durability.SyncEachBatch, Durability.None)) {

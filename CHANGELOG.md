@@ -14,6 +14,10 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
   threads, each comparing the vectors of a range of documents, with the same hits for any number of threads.
 - `delva-cli`: `explain vector <vector>` shows how a vector search would run: how many vectors it would compare,
   the terms of `--where` that narrow them, and whether it would read documents to test the filter.
+- `TemporaryFileException`: an insert or comparison whose temporary file can't be written, for example on a full disk,
+  fails with it alone, where it threw a raw `IOException`.
+- The constructors of what a store returns, such as `SearchPage`, `QueryPlan` and `StoreInfo`, are public with an opt-in
+  to `DelvaImplementationApi`, so a test's fake store can return them.
 
 ### Changed
 
@@ -21,6 +25,14 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
 - A vector search scores each vector where its block was read, without copying it out first: a search of every vector
   takes about a third less time.
 - On Windows, threads that read one index file at once no longer take turns.
+- An insert fails with `LIMIT_EXCEEDED` when its arrays under indexed keys longer than 256 bytes would repeat those keys
+  for more than 256 MiB of index ([SPEC.md §1.3](project/SPEC.md#13-limits)).
+- A filter that visits more than 100,000,000 nodes for one value fails with `QueryLimitException`, and the ranges of one
+  search take at most 4,194,304 documents together ([SPEC.md §10](project/SPEC.md#10-jsonpath)).
+- Two `JsonQueryValue.Num` of the same decimal value, such as `1` and `1.0`, are equal.
+- Inserts that read a slow stream no longer hold up a store's other suspending calls.
+- Inserts with many type assignments take less time, and wide objects, comparisons and long posting lists less memory;
+  an idle store gives back what its largest insert, delete or type assignment took.
 
 ### Fixed
 
@@ -28,11 +40,39 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
   matches every string RFC 9485 says it matches: `(^a?){2}` didn't match `a` before.
 - After `clearType`, or `assignTypes` with many assignments, a store no longer keeps the memory the call took, about
   32 bytes per object, until it is closed.
+- A JSONPath search, or a vector search with a document filter, no longer misses documents when two sides of an `||`
+  compare the same member with the same value.
+- The limit of 1,048,576 documents for a range comparison counts documents, not the matching values in them.
+- Recovery no longer deletes a log file it could not read because of a passing I/O error, no longer takes records a
+  failed sync left in the page cache for durable ones, and syncs the entry of a store directory it created.
+- A failed refresh of a secondary leaves it able to refresh again, and `refresh` returns false when only the writer's
+  files changed; on Windows, and after a thread was interrupted, a secondary keeps reading files the writer deleted.
+- An interrupted thread no longer turns a passing Windows sharing violation into an `EngineFailedException`, and
+  suspending calls no longer risk a deadlock on JDK 22 and 23.
+- `verify` reports a control log that lost its last records, and a missing or damaged compression dictionary, instead of
+  an intact store; damage in more places is reported as damage rather than as an internal error.
+- `Cursor.mayMissLateCommits` is true whenever an insert was in flight.
+- In a store with NFC normalization, `ignoreKeys` and `ignorePaths` match keys in any spelling, and long strings of
+  Kirat Rai text are stored normalized.
+- Cancelling `isEqual` or `diff` stops a comparison of stored values, as it did for JSON text.
+- A store with fragments larger than 64 KiB takes keys as long as `SPEC.md` says, not only 16 KiB.
+- `CreationOptions`, `CompareOptions` and `DiffOptions` keep copies of the sets they are given.
+- A read that races `close` throws `StoreClosedException`; a disk error under `mmapReads` an `IOException`; and reading
+  an oversized hit into a string `ResultTooLargeException`, where it could run out of memory.
+- `openSecondary` ignores an `encoderBudgetBytes` that doesn't fit the store, as its documentation says.
+- A repeated member that is the document key is rejected as `DUPLICATE_KEY` in documents of any size.
+- `delva-cli`: `insert` reports a file it can't read to the end and goes on with the others; `info` counts the size of a
+  store behind a symbolic link, and past files that vanish meanwhile; and searches stop once nobody reads their output.
 
 ### Security
 
-- A `match` or `search` pattern that repeats a group able to match the empty string a fixed number of times, such as
-  `((){999999999}){999999999}`, no longer runs without end. Such a pattern can come from a stored document.
+- A `match` or `search` pattern whose groups can match the empty string, repeated a fixed number of times as in
+  `((){999999999}){999999999}` or in many alternations as in `(^|^)(^|^)…`, no longer runs without end. Such a pattern
+  can come from a stored document.
+- Values chosen to collide in the index's hash table no longer make an insert take quadratic time.
+- Damaged or crafted store files no longer make opening, `verify` or a search run without end, or a recovery create a
+  huge file.
+- The temporary files of a secondary, which hold parts of the JSON it compares, are readable by their owner only.
 
 ## [0.5.0] - 2026-12-03
 

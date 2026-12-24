@@ -311,7 +311,7 @@ public interface BlockingJsonStore : BlockingReadableJsonStore {
 }
 
 /** A type name and roughly how many objects have it (SPEC.md §6.2), as [ReadableJsonStore.listTypes] lists them. */
-public class TypeInfo internal constructor(
+public class TypeInfo @DelvaImplementationApi constructor(
     /** The type's name. */
     public val name: String,
     /** How many objects have the type: exact only while no object's type was changed or removed. */

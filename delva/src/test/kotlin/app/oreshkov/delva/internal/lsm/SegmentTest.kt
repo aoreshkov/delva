@@ -457,6 +457,7 @@ class SegmentTest {
         val writer = PostingListWriter()
         for (g in groups) writer.addRun(g.docId, g.occurrences, g.entries, 0, g.entries.size)
         val original = GrowableBytes(64).also { writer.finish(it) }.toByteArray()
+        var rejected = 0
         repeat(2000) {
             val bytes = original.copyOf()
             val at = random.nextInt(bytes.size)
@@ -473,9 +474,11 @@ class SegmentTest {
                     check(++steps <= bytes.size) { "no progress" }
                 }
             } catch (_: CorruptionException) {
-                // expected for most damage
+                rejected++
             }
         }
+        // The rest is damage no reader can tell from other postings: a number in place of another.
+        assertTrue(rejected > 400, "only $rejected of 2000 damaged lists were rejected")
     }
 
     @Test

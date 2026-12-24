@@ -91,7 +91,7 @@ public class VectorQuery private constructor(
 
 /** How a [VectorQuery] finds its candidates, as [JsonStore.explain] reports it without running the search. */
 @ExperimentalDelvaApi
-public class VectorQueryPlan internal constructor(
+public class VectorQueryPlan @DelvaImplementationApi constructor(
     /**
      * How many vectors the index holds, which is the most a search compares: an unfiltered search compares every one of
      * them whose document is visible. The count includes the vectors of deleted documents until compaction drops them.

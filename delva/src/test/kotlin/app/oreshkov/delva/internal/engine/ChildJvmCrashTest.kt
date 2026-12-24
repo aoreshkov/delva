@@ -150,14 +150,22 @@ class ChildJvmCrashTest {
 
     @Test
     fun `a killed process leaves each vector visible exactly when its document is`() {
+        val acknowledged = HashMap<Long, Int>()
         val dir = Files.createTempDirectory("delva-crash-vector")
         val random = Random(System.getProperty("delva.seed")?.toLong() ?: System.nanoTime())
         try {
             var next = 0
             repeat(ROUNDS) { round ->
-                runChild(dir, random, next.toString(), "vector") { _, i -> next = maxOf(next, i + 1) }
+                runChild(dir, random, next.toString(), "vector") { docId, i ->
+                    acknowledged[docId] = i
+                    next = maxOf(next, i + 1)
+                }
                 Engine.open(dir, crashChildOptions(vector = true), JdkFileSystemIo()).use { store ->
                     val visible = store.documents()
+                    for ((docId, i) in acknowledged) {
+                        val written = if (i % 5 == 4) CrashChild.doc(i) else CrashChild.vectorDoc(i)
+                        assertEquals(written, visible[docId], "round $round: acknowledged document $docId")
+                    }
                     // The visible documents with a vector, nearest to the origin first, as the documents themselves give
                     // them: the oracle for the index, which must hold no more and no fewer.
                     val expected = visible.mapNotNull { (docId, json) ->

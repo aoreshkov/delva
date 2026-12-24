@@ -23,16 +23,20 @@ public annotation class ExperimentalDelvaApi
 /**
  * Marks the interfaces that are Delva's to implement: [ReadableJsonStore], [JsonStore], [SecondaryJsonStore], their
  * blocking faces ([BlockingReadableJsonStore], [BlockingJsonStore], [BlockingSecondaryJsonStore]), [SearchResult],
- * [SearchHit], [SelectResult] and [SelectedNode]. Calling them needs no opt-in. Implementing one, typically as a fake in a test,
- * requires `@OptIn(DelvaImplementationApi::class)` and accepts that later minor releases add members to it, which an
- * implementation then has to add too.
+ * [SearchHit], [VectorSearchResult], [VectorHit], [SelectResult] and [SelectedNode]. Calling them needs no opt-in.
+ * Implementing one, typically as a fake in a test, requires `@OptIn(DelvaImplementationApi::class)` and accepts that
+ * later minor releases add members to it, which an implementation then has to add too.
+ *
+ * It also marks the constructors of what their functions return, such as [SearchPage], [QueryPlan] and [StoreInfo], for
+ * a fake to return them; later minor releases add parameters to those.
  */
 @RequiresOptIn(
-    message = "Delva adds members to this interface in minor releases, which an implementation has to follow; " +
+    message = "Delva adds members to its interfaces, and parameters to its results' constructors, in minor releases, " +
+        "which an implementation has to follow; " +
         "opt in with @OptIn(DelvaImplementationApi::class).",
     level = RequiresOptIn.Level.ERROR,
 )
 @Retention(AnnotationRetention.BINARY)
-@Target(AnnotationTarget.CLASS)
+@Target(AnnotationTarget.CLASS, AnnotationTarget.CONSTRUCTOR)
 @MustBeDocumented
 public annotation class DelvaImplementationApi

@@ -135,13 +135,25 @@ class CompactionTest {
             if (inputs.isEmpty()) return@forAll
             val readers = inputs.map { it.reader }
             val hidden = if (random.nextBoolean()) HiddenDocIds.NONE else HiddenDocIds(DocIdSet.of(random.nextLong(0, 12)), DocIdSet.of(random.nextLong(0, 12), random.nextLong(0, 12)))
-            val expected = read(readers, hidden)
+            // From the runs as generated: a container's smallest member, and where the entry says it is.
+            val expected = TreeMap<String, TreeMap<Long, TreeMap<Long, Entry>>>()
+            for ((s, runs) in segments.withIndex()) {
+                val seq = HashMap<Pair<Int, Long>, Int>()
+                for ((t, docId, containers) in runs) {
+                    val runSeq = seq.merge(t to docId, 1, Int::plus)!!
+                    if (hidden.contains(docId)) continue
+                    val entries = expected.getOrPut("term-$t") { TreeMap() }.getOrPut(docId) { TreeMap() }
+                    for (c in containers) entries.merge(c, entryOf(t, docId, c, s * 7 + runSeq)) { a, b -> if (a.memberPre <= b.memberPre) a else b }
+                }
+            }
+            val triples = expected.mapValues { (_, docs) -> docs.mapValues { (_, entries) -> entries.values.map { Triple(it.containerPre, it.memberPre, it.kind) } } }
+            assertEquals(triples, read(readers, hidden), "the inputs read together")
             var spills = 0
             val merge = PostingMerge(readers, hidden, MergeControl.ALWAYS, { spills++; newFile("spill").second }, maxRunBytes = listOf(64, 1 shl 20)[random.nextInt(2)], listMemoryBytes = listOf(1024, 1 shl 20)[random.nextInt(2)])
             val (path, file) = newFile("merged")
             val stats = file.use { merge.write(it, listOf(256, 4096)[random.nextInt(2)]).also { _ -> it.force(true) } }
             val merged = SegmentReader.open(fileNo++, fs.open(path, OpenMode.READ), cache, SegmentFormat.INDEX_POSTING)
-            assertEquals(expected, read(listOf(merged)))
+            assertEquals(triples, read(listOf(merged)))
             assertEquals(expected.size.toLong(), stats.entryCount)
             val docIds = expected.values.flatMap { it.keys }
             if (docIds.isNotEmpty()) {

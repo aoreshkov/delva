@@ -161,8 +161,8 @@ class TypeDeleteCrashSimTest {
             try {
                 store = Engine.open(TestEngines.DIR, options, fs)
                 run(store, work, expected, inProgress, stats, dry = false)
-            } catch (_: Exception) {
-                // the crash
+            } catch (e: Exception) {
+                if (!fs.isDown) throw e // anything but the crash is a failure
             } finally {
                 runCatching { store?.close() }
             }

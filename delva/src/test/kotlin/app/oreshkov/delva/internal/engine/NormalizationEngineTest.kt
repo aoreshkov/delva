@@ -166,6 +166,23 @@ class NormalizationEngineTest {
     }
 
     @Test
+    fun `a long string of Hangul letters normalizes to syllables wherever its parts are cut`() {
+        // Each syllable as its letters, or as a syllable without its final letter and that letter.
+        val syllables = (0 until 6_000).map { (0xAC00 + (it * 37) % 11_172).toChar().toString() }
+        val written = syllables.withIndex().joinToString("") { (i, s) ->
+            val index = s[0].code - 0xAC00
+            if (i % 2 == 0 || index % 28 == 0) Normalizer.normalize(s, Normalizer.Form.NFD) else "${(s[0].code - index % 28).toChar()}${(0x11A7 + index % 28).toChar()}"
+        }
+        for (shift in 0..3) {
+            TestEngines.open(options(Normalization.NFC, stringChunkBytes = 1024)).use { store ->
+                val text = "x".repeat(shift)
+                store.insert("""{"all":true,"s":"$text$written"}""".byteInputStream())
+                assertEquals("""{"all":true,"s":"$text${syllables.joinToString("")}"}""", store.documents().values.single())
+            }
+        }
+    }
+
+    @Test
     fun `a long run of combining marks is rejected only when the store normalizes`() {
         val zalgo = "x" + "\u0316".repeat(31)
         TestEngines.open(options(Normalization.NFC)).use { store ->

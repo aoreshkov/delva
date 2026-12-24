@@ -128,5 +128,9 @@ class SplitterTest {
         val tokenizer = app.oreshkov.delva.internal.parse.Utf8JsonTokenizer(java.io.ByteArrayInputStream(("{\"" + "k".repeat(65) + "\":1}").toByteArray()))
         val e = assertFailsWith<DocumentRejectedException> { run.splitter.split(1, tokenizer) }
         assertEquals(RejectReason.LIMIT_EXCEEDED, e.reason)
+
+        fun number(digits: Int) = newSplitter(options).splitter.split(1, Utf8JsonTokenizer("""{"n":${"7".repeat(digits)}}""".byteInputStream()))
+        number(64)
+        assertEquals(RejectReason.LIMIT_EXCEEDED, assertFailsWith<DocumentRejectedException> { number(65) }.reason)
     }
 }

@@ -132,6 +132,9 @@ internal class SimulatedFileSystemIo private constructor(private val disk: Disk)
     /** The disk-wide call number at which this process exits ([exitAfter]); -1 for none. */
     private var exitAt = -1L
 
+    /** Whether this process ended, by [exit] or [exitAfter]. */
+    val hasExited: Boolean get() = synchronized(lock) { exited }
+
     override val isWindows: Boolean get() = disk.platform.isWindows
 
     val platform: Platform get() = disk.platform
