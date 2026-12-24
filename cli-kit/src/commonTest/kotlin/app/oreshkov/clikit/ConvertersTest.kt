@@ -150,6 +150,18 @@ class ConvertersTest {
     }
 
     @Test
+    fun `a duration far longer than any is refused, without matching it`() {
+        for (raw in listOf("1h30m".repeat(100_000), "1".repeat(500_000), "1h".repeat(200_000) + "x")) {
+            for (converter in listOf(Converters.duration, Converters.timePoint())) {
+                val message = (converter.convert(raw) as ConversionResult.Invalid).reason
+                if (converter === Converters.duration) assertTrue(message.length < 200, "quotes ${message.length} characters")
+            }
+        }
+        val longest = listOf("w", "d", "h", "m", "s", "ms").joinToString("") { "1".padStart(19, '0') + it }
+        assertTrue(Converters.duration.convert(longest) is ConversionResult.Ok)
+    }
+
+    @Test
     fun `typed key=value tells text from raw values, httpie style`() {
         assertEquals(TypedKeyValue("name", "ada", raw = false), ok(Converters.typedKeyValue, "name=ada"))
         assertEquals(TypedKeyValue("age", "36", raw = true), ok(Converters.typedKeyValue, "age:=36"))

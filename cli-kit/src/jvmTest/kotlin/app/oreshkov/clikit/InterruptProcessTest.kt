@@ -1,7 +1,9 @@
 package app.oreshkov.clikit
 
 import org.junit.jupiter.api.Assumptions.assumeFalse
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Timeout
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -21,15 +23,15 @@ class InterruptProcessTest {
 
     private val windows = System.getProperty("os.name").lowercase().startsWith("windows")
 
-    private class Stopped(val status: Int, val stderr: String)
+    private class Stopped(val status: Int, val stderr: String, val stdout: String = "")
 
-    private fun fixture(vararg args: String, direct: Boolean = false): Process {
+    private fun fixture(vararg args: String, direct: Boolean = false, properties: List<String> = emptyList(), stdout: File? = null): Process {
         val java = ProcessHandle.current().info().command().orElseThrow()
-        val properties = if (direct) listOf("-Dfixture.direct") else emptyList()
+        val direction = if (direct) listOf("-Dfixture.direct") else emptyList()
         return ProcessBuilder(
             listOf(java, "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path")) +
-                properties + listOf("app.oreshkov.clikit.InterruptFixtureKt") + args,
-        ).start()
+                properties + direction + listOf("app.oreshkov.clikit.InterruptFixtureKt") + args,
+        ).apply { if (stdout != null) redirectOutput(stdout) }.start()
     }
 
     /**
@@ -41,12 +43,13 @@ class InterruptProcessTest {
         try {
             // stderr is read only when the fixture failed to start, and so has already exited: read while it runs, it
             // would wait for an end that never comes.
-            if (process.inputStream.bufferedReader().readLine() != "ready") {
+            val stdout = process.inputStream.bufferedReader()
+            if (stdout.readLine() != "ready") {
                 fail("the fixture did not start: " + process.errorStream.readAllBytes().decodeToString())
             }
             stop(process)
             assertTrue(process.waitFor(60, TimeUnit.SECONDS), "the fixture did not stop")
-            return Stopped(process.exitValue(), process.errorStream.readAllBytes().decodeToString())
+            return Stopped(process.exitValue(), process.errorStream.readAllBytes().decodeToString(), stdout.readText())
         } finally {
             process.destroyForcibly()
         }
@@ -76,6 +79,71 @@ class InterruptProcessTest {
         assertEquals(3, stopped.status, stopped.stderr)
         assertContains(stopped.stderr, "stopping cleanly")
         assertFalse("interrupted" in stopped.stderr, stopped.stderr)
+    }
+
+    @Test
+    fun `what stdout still holds is delivered, though nothing is written after it`() {
+        val stopped = serve("--leave", stop = closeStdin)
+        assertEquals(3, stopped.status, stopped.stderr)
+        assertEquals("left in the buffer", stopped.stdout.trim())
+    }
+
+    @Test
+    fun `a reader that takes nothing doesn't keep the process from ending`() {
+        val stopped = serve("--flood") { process ->
+            // Long enough for the pipe to fill and the command to wait for a reader; ending sooner would only be easier.
+            Thread.sleep(1_000)
+            closeStdin(process)
+            assertTrue(process.waitFor(30, TimeUnit.SECONDS), "the shutdown hook waits for the reader")
+        }
+        assertEquals(3, stopped.status, stopped.stderr)
+        assertContains(stopped.stderr, "interrupted")
+    }
+
+    @Test
+    fun `text reaches a pipe as UTF-8, whatever the platform's own charset`() {
+        val process = fixture("print", properties = listOf("-Dstdout.encoding=windows-1252", "-Dstderr.encoding=windows-1252"))
+        try {
+            assertEquals(PROBE, process.inputStream.readAllBytes().decodeToString().trim())
+            assertEquals(PROBE, process.errorStream.readAllBytes().decodeToString().trim())
+            assertTrue(process.waitFor(60, TimeUnit.SECONDS), "the fixture did not stop")
+        } finally {
+            process.destroyForcibly()
+        }
+    }
+
+    @Test
+    fun `a reader that leaves ends the command quietly, writing text or bytes`() {
+        for (args in listOf(arrayOf("pour"), arrayOf("pour", "--bytes"))) {
+            val process = fixture(*args)
+            try {
+                process.inputStream.read()
+                process.inputStream.close()
+                val stderr = process.errorStream.readAllBytes().decodeToString()
+                assertTrue(process.waitFor(60, TimeUnit.SECONDS), "the fixture did not stop")
+                assertEquals("", stderr, args.joinToString(" "))
+                assertEquals(ExitStatus.IO_ERR, process.exitValue(), args.joinToString(" "))
+            } finally {
+                process.destroyForcibly()
+            }
+        }
+    }
+
+    @Test
+    fun `a full disk is an error that ends the command, writing text or bytes`() {
+        val full = File("/dev/full")
+        assumeTrue(full.exists(), "no /dev/full")
+        for (args in listOf(arrayOf("pour"), arrayOf("pour", "--bytes"))) {
+            val process = fixture(*args, stdout = full)
+            try {
+                val stderr = process.errorStream.readAllBytes().decodeToString()
+                assertTrue(process.waitFor(60, TimeUnit.SECONDS), "the fixture did not stop")
+                assertEquals("error: could not write to standard output\n", stderr, args.joinToString(" "))
+                assertEquals(ExitStatus.IO_ERR, process.exitValue(), args.joinToString(" "))
+            } finally {
+                process.destroyForcibly()
+            }
+        }
     }
 
     @Test

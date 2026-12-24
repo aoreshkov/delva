@@ -75,7 +75,7 @@ public class RecordingTerminalIo(
         for (registration in registrations) {
             try {
                 registration.action()
-            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+            } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
                 // Through Output, so a message with line breaks renders as the real terminal renders it.
                 Output(this, machineReadable = false).error("while stopping: " + (e.message ?: e::class.simpleName.orEmpty()))
             }

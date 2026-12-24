@@ -3,6 +3,8 @@ package app.oreshkov.clikit
 import java.io.BufferedOutputStream
 import java.io.FileDescriptor
 import java.io.FileOutputStream
+import java.io.FilterOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.io.PrintStream
 import java.nio.charset.Charset
@@ -37,18 +39,23 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * [payload] takes the payload as UTF-8 bytes, for values too large to hold as a string. Down a pipe
  * and at a UTF-8 terminal they go through as they are; at a terminal with another charset they are
- * decoded and written as text, so the bytes and the text of one command reach the screen alike.
+ * decoded and written as text, so the bytes and the text of one command reach the screen alike. Once
+ * a write to the real stdout failed, writing more to [payload] throws, so that a command stops
+ * producing what nobody takes; [Program.run] turns that into [ExitStatus.IO_ERR], and [stdoutState]
+ * decides whether it's worth a message.
  *
  * [Tty.charset] is the same probe [Tty.borderStyle] comes from, so the stream and the box-drawing
- * decision cannot disagree about what the console can render.
+ * decision cannot disagree about what the console can render. With only one of the streams redirected
+ * there is no such console, and each stream is asked by itself: on Windows, one still on a console
+ * gets that console's charset.
  */
 public class SystemTerminalIo(
     override val interactive: Boolean = Tty.interactive,
     override val width: Int = Tty.width,
     override val styler: Styler = Styler.Plain,
     override val borderStyle: BorderStyle = Tty.borderStyle,
-    private val stdout: PrintStream = FileDescriptorOne(),
-    private val stderr: PrintStream = PrintStream(System.err, false, STREAM_CHARSET),
+    private val stdout: PrintStream = RecordedOutput(FileOutputStream(FileDescriptor.out), STDOUT_CHARSET, descriptorOne = true),
+    private val stderr: PrintStream = PrintStream(System.err, false, STDERR_CHARSET),
     /**
      * At a terminal, whether it acts on escapes: on Windows, whether the console accepted VT processing, which is asked
      * for whatever the colour decision; elsewhere, yes. Down a pipe, no: nothing is drawn there.
@@ -60,14 +67,7 @@ public class SystemTerminalIo(
      * Whether stdout is a pipe or a socket, asked once a write to it failed; only file descriptor 1 can be asked, so a
      * stream the caller gave counts as a file. Replaced by the tests.
      */
-    internal var stdoutIsPipe: () -> Boolean = { stdout is FileDescriptorOne && StandardOutput.isPipe() }
-
-    /** The real stdout: its own buffered stream on file descriptor 1, and recognisable as that. */
-    private class FileDescriptorOne : PrintStream(
-        BufferedOutputStream(FileOutputStream(FileDescriptor.out), STDOUT_BUFFER_BYTES),
-        false,
-        STREAM_CHARSET,
-    )
+    internal var stdoutIsPipe: () -> Boolean = { stdout is RecordedOutput && stdout.descriptorOne && StandardOutput.isPipe() }
 
     /** A registration; its identity, not its action's, is what closing removes, so one action can be registered twice. */
     private class Registration(val action: () -> Unit)
@@ -84,6 +84,10 @@ public class SystemTerminalIo(
     /** Set by [runAndExit] when the program's run ends, after which the JVM shutting down is no interrupt. */
     @Volatile
     private var finished = false
+
+    /** Set by the shutdown hook: stderr no longer waits for stdout, whose reader may take nothing for as long as it lives. */
+    @Volatile
+    private var stopping = false
 
     /** Whether this terminal wrote to stdout at all; see [stdoutState]. */
     @Volatile
@@ -114,7 +118,11 @@ public class SystemTerminalIo(
     internal fun installInterruptHook(announce: Boolean = false) {
         if (announce) announceInterrupt = true
         if (hookInstalled.compareAndSet(false, true)) {
-            Runtime.getRuntime().addShutdownHook(Thread(::onShutdown, "clikit-interrupt"))
+            try {
+                Runtime.getRuntime().addShutdownHook(Thread(::onShutdown, "clikit-interrupt"))
+            } catch (_: IllegalStateException) {
+                // The JVM is shutting down already, too late for a hook of its own: the process ends as it would have.
+            }
         }
     }
 
@@ -123,11 +131,29 @@ public class SystemTerminalIo(
         finished = true
     }
 
-    private fun onShutdown() {
+    /** The shutdown hook's body; the process ends once it returns, so nothing here waits for stdout's reader without a limit. */
+    internal fun onShutdown() {
         if (finished) return
-        Progress.clearShown()
-        if (!runInterruptActions() && announceInterrupt) errLine("interrupted")
-        flush()
+        val delivered = flushBriefly()
+        stopping = true
+        try {
+            Progress.clearShown()
+            if (!runInterruptActions() && announceInterrupt) errLine("interrupted")
+        } finally {
+            // What the actions wrote. A reader that took nothing before takes nothing now.
+            if (delivered) flushBriefly()
+        }
+    }
+
+    /**
+     * Flushes stdout, on a thread of its own that this one waits for only so long: with a pipe that is full, the flush,
+     * or the write that holds the stream's lock, waits for the reader. Answers whether it got through.
+     */
+    private fun flushBriefly(): Boolean {
+        val flusher = Thread(::flush, "clikit-flush").apply { isDaemon = true }
+        flusher.start()
+        flusher.join(SHUTDOWN_FLUSH_MILLIS)
+        return !flusher.isAlive
     }
 
     /**
@@ -139,7 +165,8 @@ public class SystemTerminalIo(
         for (registration in registrations) {
             try {
                 registration.action()
-            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+            } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
+                // An Error too: the actions after this one, and what stdout holds, don't depend on it.
                 errEntry("error: ", "while stopping: " + (e.message ?: e::class.simpleName.orEmpty()), styler::red)
             }
         }
@@ -154,10 +181,11 @@ public class SystemTerminalIo(
 
     /**
      * Writes [text] to stderr at once, after what stdout holds; see the class KDoc. A failed flush of stdout doesn't
-     * throw: `PrintStream` records it, and [stdoutState] reports it once the run ends.
+     * throw: `PrintStream` records it, and [stdoutState] reports it once the run ends. During a shutdown it writes
+     * without waiting for stdout, which the hook delivered first if its reader took it.
      */
     override fun err(text: String) {
-        stdout.flush()
+        if (!stopping) stdout.flush()
         stderr.print(text)
         stderr.flush()
     }
@@ -178,14 +206,17 @@ public class SystemTerminalIo(
     }
 
     override val payload: OutputStream =
-        if (!interactive || stdout.charset() == Charsets.UTF_8) {
+        // Down a pipe the bytes go through whatever charset a stream the caller gave has for its text.
+        if (stdout.charset() == Charsets.UTF_8 || !(interactive || stdout is RecordedOutput)) {
             object : OutputStream() {
                 override fun write(b: Int) {
+                    checkTaken()
                     markWritten()
                     stdout.write(b)
                 }
 
                 override fun write(b: ByteArray, off: Int, len: Int) {
+                    checkTaken()
                     markWritten()
                     stdout.write(b, off, len)
                 }
@@ -199,21 +230,37 @@ public class SystemTerminalIo(
             Utf8TextOutputStream(::out)
         }
 
+    private fun checkTaken() {
+        (stdout as? RecordedOutput)?.failure?.let { throw PayloadException(it) }
+    }
+
     override fun readPassword(prompt: String): CharArray? = Tty.readPassword(prompt)
 
     override fun readLine(prompt: String): String? = Tty.readLine(prompt)
 
     public companion object {
+        private val STDOUT_CHARSET: Charset =
+            streamCharset(Tty.interactive, Tty.charset, System.getProperty("stdout.encoding")) { VirtualTerminal.isConsole(VirtualTerminal.STD_OUTPUT_HANDLE) }
+
+        private val STDERR_CHARSET: Charset =
+            streamCharset(Tty.interactive, Tty.charset, System.getProperty("stderr.encoding")) { VirtualTerminal.isConsole(VirtualTerminal.STD_ERROR_HANDLE) }
+
         /**
-         * The charset both streams encode with.
+         * The charset a stream encodes with: the [console]'s when the program is [interactive]; the stream's own
+         * [encoding], which the JDK sets to its console's, when only the other streams are redirected; otherwise UTF-8.
          *
          * The fallback is taken here rather than in [Tty.charset], which answers a different
          * question: that one is "what can this console render", and its own no-console fallback is
          * `stdout.encoding` — the very value a redirected payload must not be written with.
          */
-        private val STREAM_CHARSET: Charset = if (Tty.interactive) Tty.charset else Charsets.UTF_8
+        internal fun streamCharset(interactive: Boolean, console: Charset, encoding: String?, onConsole: () -> Boolean): Charset = when {
+            interactive -> console
+            onConsole() -> encoding?.let { runCatching { Charset.forName(it) }.getOrNull() } ?: Charsets.UTF_8
+            else -> Charsets.UTF_8
+        }
 
-        private const val STDOUT_BUFFER_BYTES = 64 * 1024
+        /** How long the shutdown hook waits for stdout's reader, each time. */
+        private const val SHUTDOWN_FLUSH_MILLIS = 1_000L
 
         /**
          * The instance a program actually uses, with colour decided once by [decideColour] and the
@@ -232,3 +279,42 @@ public class SystemTerminalIo(
         }
     }
 }
+
+/**
+ * A buffered stdout that remembers the first write that failed, which `PrintStream` keeps to itself. [descriptorOne] says
+ * that it is on file descriptor 1, the real stdout.
+ */
+internal class RecordedOutput private constructor(private val sink: Sink, charset: Charset, val descriptorOne: Boolean) :
+    PrintStream(BufferedOutputStream(sink, STDOUT_BUFFER_BYTES), false, charset) {
+
+    constructor(out: OutputStream, charset: Charset, descriptorOne: Boolean = false) : this(Sink(out), charset, descriptorOne)
+
+    val failure: IOException? get() = sink.failure
+
+    private class Sink(out: OutputStream) : FilterOutputStream(out) {
+        @Volatile
+        var failure: IOException? = null
+
+        override fun write(b: Int) = recording { out.write(b) }
+
+        override fun write(b: ByteArray, off: Int, len: Int) = recording { out.write(b, off, len) }
+
+        override fun flush() = recording { out.flush() }
+
+        private inline fun recording(write: () -> Unit) {
+            try {
+                write()
+            } catch (e: IOException) {
+                if (failure == null) failure = e
+                throw e
+            }
+        }
+    }
+
+    private companion object {
+        const val STDOUT_BUFFER_BYTES = 64 * 1024
+    }
+}
+
+/** Thrown by [SystemTerminalIo.payload] once stdout failed to take what was written before. */
+internal class PayloadException(cause: IOException) : IOException("standard output takes no more: ${cause.message}", cause), PayloadLost

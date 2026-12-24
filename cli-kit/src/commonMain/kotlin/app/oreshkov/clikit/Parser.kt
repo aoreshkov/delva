@@ -43,7 +43,16 @@ public sealed interface ParseResult {
      * `--help` at any level, a group named without a command, or [StandardOptions.help]: the help of the last command
      * of [path], the commands from the root down to it.
      */
-    public data class Help(val path: List<CommandSpec>) : ParseResult
+    public class Help internal constructor(
+        /** The commands from the root down to the one to show help for. */
+        public val path: List<CommandSpec>,
+    ) : ParseResult {
+        override fun equals(other: Any?): Boolean = other is Help && other.path == path
+
+        override fun hashCode(): Int = path.hashCode()
+
+        override fun toString(): String = "Help(${commandLine(path)})"
+    }
 
     /** `--version` at any level. */
     public data object Version : ParseResult

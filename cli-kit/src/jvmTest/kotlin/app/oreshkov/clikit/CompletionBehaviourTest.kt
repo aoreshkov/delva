@@ -66,6 +66,30 @@ class CompletionBehaviourTest {
     }
 
     @Test
+    fun `bash runs nothing that a choice says`() {
+        assumeTrue(!isWindows, "bash on Windows may be WSL's")
+        assumeTrue(available("bash", "--version"), "no bash")
+        val marker = Files.createTempDirectory("completion").resolve("ran")
+        val choices = listOf("\$(touch $marker)", "`touch $marker`", "\${x:=1}", "it's", "a\\b", "plain")
+        val pick = Option.Single("--pick", Converters.choice(*choices.toTypedArray()))
+        val what = Argument.Single("what", Converters.choice(*choices.toTypedArray()))
+        val root = CommandSpec("demo", subcommands = listOf(CommandSpec("go", options = listOf(pick), arguments = listOf(what))))
+        val script = Files.createTempFile("completion", ".sh").also { it.writeText(CompletionGenerator().generate(Shell.Bash, root)) }
+        try {
+            for (line in listOf("demo go --pick ", "demo go ")) {
+                val offered = bash(script, line)
+                // A choice with a space is offered in pieces, as bash splits what compgen prints; the others are whole.
+                for (choice in choices.filter { ' ' !in it }) assertTrue(choice in offered, "$line: $choice in $offered")
+                assertFalse(Files.exists(marker), "$line ran a choice")
+            }
+        } finally {
+            script.deleteIfExists()
+            marker.deleteIfExists()
+            marker.parent.deleteIfExists()
+        }
+    }
+
+    @Test
     fun `PowerShell offers what the tree allows`() {
         assumeTrue(available("pwsh", "-NoProfile", "-Command", "exit 0"), "no pwsh")
         val script = scriptFile(Shell.PowerShell)

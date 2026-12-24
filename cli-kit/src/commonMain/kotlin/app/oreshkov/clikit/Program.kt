@@ -201,7 +201,7 @@ public class CommandContext(
  */
 public fun CommandContext.confirm(question: String): Boolean {
     if (values[StandardOptions.force]) return true
-    val answer = if (values[StandardOptions.noInput]) null else io.readLine("$question [y/N] ")
+    val answer = if (values[StandardOptions.noInput]) null else io.readLine("${TerminalText.escape(question)} [y/N] ")
     if (answer == null) {
         throw CommandFailure(
             ExitStatus.USAGE,
@@ -228,7 +228,7 @@ public fun CommandContext.readSecret(prompt: String, env: String? = null): CharA
     // "Password: " as a prompt, "Password" in a message.
     val what = prompt.trim().removeSuffix(":")
     val setIt = env?.let { "; set $it" }.orEmpty()
-    val typed = if (values[StandardOptions.noInput]) null else io.readPassword(prompt)
+    val typed = if (values[StandardOptions.noInput]) null else io.readPassword(TerminalText.escape(prompt))
     if (typed == null) throw CommandFailure(ExitStatus.USAGE, "$what — not asking without a terminal$setIt")
     if (typed.isEmpty()) throw CommandFailure(ExitStatus.USAGE, "$what — nothing was entered$setIt")
     return typed
@@ -270,7 +270,12 @@ public class CommandFailure(
     public val showUsage: Boolean = status == ExitStatus.USAGE,
 ) : RuntimeException(message) {
     init {
-        require(status != ExitStatus.OK) { "a failure needs a non-zero status" }
+        // A POSIX shell sees a status modulo 256, so that 256 would be success.
+        require(status in 1..MAX_STATUS) { "a failure needs a status of 1 to $MAX_STATUS, not $status" }
+    }
+
+    private companion object {
+        const val MAX_STATUS = 255
     }
 }
 
@@ -496,8 +501,12 @@ public class Program @ExperimentalCliKitApi constructor(
         report(failure, invocation, io)
     } catch (@Suppress("TooGenericExceptionCaught") error: Throwable) {
         // An Error too, a StackOverflowError say: it is still one line and a defined exit code.
-        val failure = if (error is Exception) translated(error) else null
-        if (failure != null) {
+        val lost = isPayloadLost(error)
+        val failure = if (error is Exception && !lost) translated(error) else null
+        if (lost) {
+            // Neither the command's failure nor a bug: `run` says what became of stdout, if that needs saying.
+            ExitStatus.IO_ERR
+        } else if (failure != null) {
             report(failure, invocation, io)
         } else {
             // The net under the program's own taxonomy. Anything arriving here is a bug, but a bug
@@ -505,6 +514,10 @@ public class Program @ExperimentalCliKitApi constructor(
             reportBug(error, root.name, invocation.values[StandardOptions.verbose], io)
         }
     }
+
+    /** Whether [error] is, or was caused by, a payload stream that takes no more. */
+    private fun isPayloadLost(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.take(MAX_CAUSES).any { it is PayloadLost }
 
     /** [translate]'s answer for [error]; `null`, a bug, when [translate] itself throws, which the trace then shows. */
     private fun translated(error: Exception): CommandFailure? = try {
@@ -520,6 +533,9 @@ public class Program @ExperimentalCliKitApi constructor(
         return failure.status
     }
 }
+
+/** How far down a chain of causes [Program] looks, since one can lead back to itself. */
+private const val MAX_CAUSES = 32
 
 /** The widest a help page [Program] prints is wrapped to. */
 private const val MAX_HELP_WIDTH = 100

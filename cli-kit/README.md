@@ -38,6 +38,7 @@ val program = Program(
     root,
     "tool 1.0",
     mapOf(list to CommandHandler { context -> context.output.text("${context.values[limit] ?: 10} rows"); ExitStatus.OK }),
+    environment = System::getenv,   // without it, the program reads no variable, whatever its options name as `env`
 )
 
 fun main(args: Array<String>) {
@@ -144,7 +145,8 @@ val formsDirArgument = Argument.Single.spelling(formsDir)   // [forms-dir], "Sam
 val serve = CommandSpec("serve", options = listOf(formsDir), arguments = listOf(formsDirArgument))
 ```
 
-`serve /srv/forms`, `serve --forms-dir /srv/forms` and `FORMS_DIR=/srv/forms serve` each give `values[formsDir]` the
+In a program given `environment = System::getenv`, which is the only way it reads a variable, `serve /srv/forms`,
+`serve --forms-dir /srv/forms` and `FORMS_DIR=/srv/forms serve` each give `values[formsDir]` the
 value `/srv/forms`. Either spelling is the command line, so it wins over the option's variable and its configuration
 key, and a variable that a launcher sets for every run gives way to a directory typed on one. Both spellings on one
 command line is a usage error (`--forms-dir is given twice: as an option and as <forms-dir>`), and so is neither,

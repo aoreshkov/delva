@@ -847,6 +847,11 @@ public final class app/oreshkov/delva/StoreOptions {
 public final class app/oreshkov/delva/StoreOptions$Companion {
 }
 
+public final class app/oreshkov/delva/TemporaryFileException : app/oreshkov/delva/DelvaException {
+	public fun <init> (Ljava/nio/file/Path;Ljava/lang/Throwable;)V
+	public final fun getFile ()Ljava/nio/file/Path;
+}
+
 public final class app/oreshkov/delva/TypeInfo {
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getApproximateCount ()J

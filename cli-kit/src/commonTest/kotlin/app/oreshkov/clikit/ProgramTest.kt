@@ -328,6 +328,26 @@ class ProgramTest {
         options = listOf(StandardOptions.force, StandardOptions.noInput, StandardOptions.quiet),
     )
 
+    @Test
+    fun `a failure's status is one a shell reads as failure`() {
+        CommandFailure(255, "x")
+        for (status in listOf(0, 256, -1)) assertFailsWith<IllegalArgumentException> { CommandFailure(status, "x") }
+    }
+
+    @Test
+    fun `what a question or a prompt quotes can't act on the terminal`() {
+        val drop = CommandSpec("drop", options = listOf(StandardOptions.force, StandardOptions.noInput))
+        val program = Program(
+            CommandSpec("demo", subcommands = listOf(drop)), "demo 1.0",
+            mapOf(drop to CommandHandler { it.confirm("drop a\u001B[2Kb?"); it.readSecret("key of a\u202Eb: "); 0 }),
+        )
+        val io = RecordingTerminalIo(password = "p".toCharArray(), answers = listOf("y"))
+        assertEquals(0, program.record("drop", io = io).status)
+        assertContains(io.stderr, "a\\u001B[2Kb? [y/N]")
+        assertContains(io.stderr, "a\\u202Eb")
+        assertFalse('\u001B' in io.stderr || '\u202E' in io.stderr)
+    }
+
     private fun confirming(vararg args: String, answers: List<String> = emptyList()): RunResult {
         val root = CommandSpec("demo", subcommands = listOf(drop))
         val program = Program(root, "demo 1.0", mapOf(drop to CommandHandler { if (it.confirm("drop it?")) 0 else 5 }))

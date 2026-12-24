@@ -44,6 +44,19 @@ class TableRendererTest {
     }
 
     @Test
+    fun `a table that can shrink to the width is no wider`() {
+        val long = rows + listOf(listOf("a".repeat(100), "eu", "LIVE", "01JB2K3M4N5P6Q7R8S9T0V1W2Z", "2026-08-09T09:12Z"))
+        for (border in BorderStyle.entries) {
+            for (width in 90..200 step 11) {
+                val widths = TableRenderer(border = border).render(columns, long, width).lines().map { Styler.displayWidth(it) }
+                assertTrue(widths.max() <= width, "$widths at $width")
+                val plain = TableRenderer(border = border).renderPlain(columns, long, width).lines().map { Styler.displayWidth(it) }
+                assertTrue(plain.max() <= width, "plain $plain at $width")
+            }
+        }
+    }
+
+    @Test
     fun `a narrow terminal shrinks the flexible column and leaves the fixed ones alone`() {
         val rendered = TableRenderer().render(columns, rows, width = 60)
         // The generation is a fixed column: a truncated one is not a shorter generation, it is a

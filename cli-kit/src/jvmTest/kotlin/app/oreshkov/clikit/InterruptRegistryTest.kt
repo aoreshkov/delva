@@ -4,6 +4,7 @@ import app.oreshkov.clikit.testing.RecordingTerminalIo
 import app.oreshkov.clikit.testing.RunResult
 import app.oreshkov.clikit.testing.record
 import app.oreshkov.clikit.testing.withStdin
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.util.concurrent.CountDownLatch
@@ -51,6 +52,41 @@ class InterruptRegistryTest {
         assertTrue(io.runInterruptActions())
         assertTrue(ran)
         assertEquals("error: while stopping: socket gone\n", err.toString(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `an action that throws an Error is reported too, and stdout is delivered after it`() {
+        val out = ByteArrayOutputStream()
+        val terminal = SystemTerminalIo(
+            interactive = false, stdout = PrintStream(BufferedOutputStream(out), false, Charsets.UTF_8), stderr = PrintStream(err, true, Charsets.UTF_8),
+        )
+        try {
+            terminal.onInterrupt { terminal.out("payload") }
+            terminal.onInterrupt { throw NotImplementedError("no stop") }
+            terminal.onShutdown()
+            assertEquals("error: while stopping: no stop\n", err.toString(Charsets.UTF_8))
+            assertEquals("payload", out.toString(Charsets.UTF_8))
+        } finally {
+            terminal.markFinished()
+            Progress.resetInterrupted()
+        }
+    }
+
+    @Test
+    fun `the hook clears the progress line on screen before the actions run`() {
+        val terminal = SystemTerminalIo(
+            interactive = true, stdout = PrintStream(ByteArrayOutputStream()), stderr = PrintStream(err, true, Charsets.UTF_8), escapesInterpreted = true,
+        )
+        try {
+            terminal.onInterrupt { terminal.errLine("stopping") }
+            Progress(terminal, "copying").step()
+            err.reset()
+            terminal.onShutdown()
+            assertEquals("\r\u001B[Kstopping\n", err.toString(Charsets.UTF_8))
+        } finally {
+            terminal.markFinished()
+            Progress.resetInterrupted()
+        }
     }
 
     @Test
@@ -102,6 +138,9 @@ class InterruptRegistryTest {
         assertTrue(recorder.interrupt())
         assertTrue(ran)
         assertEquals("error: while stopping: socket gone\n", recorder.stderr)
+        recorder.onInterrupt { throw NotImplementedError("no stop") }
+        assertTrue(recorder.interrupt())
+        assertTrue("no stop" in recorder.stderr)
     }
 
     @Test

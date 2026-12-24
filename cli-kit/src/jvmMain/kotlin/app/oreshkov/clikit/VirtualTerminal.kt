@@ -27,7 +27,8 @@ import java.lang.invoke.MethodHandle
  */
 internal object VirtualTerminal {
 
-    private const val STD_OUTPUT_HANDLE = -11
+    const val STD_OUTPUT_HANDLE: Int = -11
+    const val STD_ERROR_HANDLE: Int = -12
     private const val ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
 
     private val onWindows: Boolean =
@@ -50,6 +51,9 @@ internal object VirtualTerminal {
         result = runCatching { kernel32?.enableVirtualTerminal() == true }.getOrDefault(false)
         return result
     }
+
+    /** Whether the standard stream [handle] is on a Windows console, whatever the other streams are on; `false` elsewhere. */
+    fun isConsole(handle: Int): Boolean = onWindows && runCatching { kernel32?.isConsole(handle) == true }.getOrDefault(false)
 
     /**
      * The three downcalls, bound once.
@@ -82,6 +86,13 @@ internal object VirtualTerminal {
                 ) as Int
                 return written != 0
             }
+        }
+
+        /** Only a console has a mode to read. */
+        fun isConsole(standardHandle: Int): Boolean {
+            val handle = getStdHandle.invokeExact(standardHandle) as MemorySegment
+            if (handle.address() == 0L || handle.address() == -1L) return false
+            return Arena.ofConfined().use { arena -> getConsoleMode.invokeExact(handle, arena.allocate(ValueLayout.JAVA_INT)) as Int != 0 }
         }
 
         companion object {

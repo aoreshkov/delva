@@ -2,6 +2,7 @@ package app.oreshkov.clikit
 
 import app.oreshkov.clikit.testing.record
 import java.io.File
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
@@ -149,6 +150,19 @@ class ConfigurationFilesTest {
         val missing = temporary.resolve("missing.conf")
         val error = assertFailsWith<SettingsException> { files(mapOf("DEMO_CONFIG" to "$missing"), variable = "DEMO_CONFIG").read() }
         assertEquals("DEMO_CONFIG names $missing, which doesn't exist", error.message)
+    }
+
+    @Test
+    fun `a file below something that isn't a directory is missing like any other`() {
+        val file = Files.createTempFile("settings", null)
+        try {
+            val below = file.resolve("nested").toString()
+            assertEquals(emptyList(), files(mapOf("XDG_CONFIG_HOME" to below)).read())
+            val named = assertFailsWith<SettingsException> { files(mapOf("DEMO_CONFIG" to below), variable = "DEMO_CONFIG").read() }
+            assertContains(named.message.orEmpty(), "which doesn't exist")
+        } finally {
+            Files.delete(file)
+        }
     }
 
     @Test

@@ -168,7 +168,7 @@ public class CompletionGenerator(private val programName: String? = null) {
         if (tree.choices.isNotEmpty() || tree.open.isNotEmpty()) {
             appendLine("  case \"\$prev\" in")
             for ((spellings, choices) in tree.choices) {
-                val words = choices.joinToString(" ") { it.escapeForDoubleQuotes() }
+                val words = choices.joinToString(" ") { it.escapeForWordList() }
                 appendLine("    ${spellings.joinToString("|")}) COMPREPLY=(\$(compgen -W \"$words\" -- \"\$cur\")); return ;;")
             }
             if (tree.open.isNotEmpty()) appendLine("    ${tree.open.joinToString("|")}) return ;;")
@@ -187,7 +187,7 @@ public class CompletionGenerator(private val programName: String? = null) {
         appendLine("  local candidates")
         appendLine("  case \"\$cmdpath\" in")
         for (place in tree.places) {
-            val words = tree.candidates(place).joinToString(" ") { it.escapeForDoubleQuotes() }
+            val words = tree.candidates(place).joinToString(" ") { it.escapeForWordList() }
             appendLine("    ${place.pattern()}) candidates=\"$words\" ;;")
         }
         appendLine("    *) candidates=\"--help\" ;;")
@@ -344,5 +344,21 @@ public class CompletionGenerator(private val programName: String? = null) {
     private fun String.escapeForDoubleQuotes(): String =
         replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("`", "\\`")
 
+    /**
+     * A word for `compgen -W "…"`: bash reads the double quotes, and `compgen` then expands the list once more, command
+     * substitutions and all, so each character that means something to a shell is escaped for that second reading first.
+     */
+    private fun String.escapeForWordList(): String = buildString {
+        for (c in this@escapeForWordList) {
+            if (!c.isLetterOrDigit() && c !in PLAIN_IN_WORD) append('\\')
+            append(c)
+        }
+    }.escapeForDoubleQuotes()
+
     private fun String.escapeForPowerShell(): String = replace("'", "''")
+
+    private companion object {
+        /** What a word holds besides letters and digits without meaning anything to a shell. */
+        const val PLAIN_IN_WORD = "_-+=:,./@%"
+    }
 }
