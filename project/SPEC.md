@@ -65,6 +65,10 @@ one of these reasons:
 The exception carries the byte offset of the problem in the input (counting a leading byte-order mark) when it's
 known, and a JSON path when it's known. For `TYPE_PATH_UNMATCHED` that is the path exactly as it was given.
 
+A document given as a `String` is read as its UTF-8. A `String` with a surrogate that isn't part of a high-low pair, in
+a JSON string or outside one, has no UTF-8, so it's rejected with `INVALID_UTF8` before it's parsed, at the offset the
+surrogate would take in the UTF-8. The same goes for a JSON operand of a comparison given as a `String`.
+
 If a document has exactly one problem, that problem is reported. If it has several, which one is reported isn't
 specified.
 

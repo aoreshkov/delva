@@ -316,8 +316,7 @@ internal class TypeSegmentInfo private constructor(
 
 /**
  * The entries of one key range of a type segment ([TypeSource]): forward entries of one document or inverted entries of
- * one type. With [descending] (inverted entries only), from `(docId, pre)` down: each step floors on the key just below
- * the current one. Not thread-safe.
+ * one type. With [descending] (inverted entries only), from `(docId, pre)` down, a step back at a time. Not thread-safe.
  */
 internal class SegmentTypeSource(
     private val segment: SegmentReader,
@@ -348,15 +347,8 @@ internal class SegmentTypeSource(
 
     override fun next() {
         if (!valid) return
-        when {
-            !descending -> position(cursor.next())
-            pre > 0 -> floor(docId, pre - 1)
-            docId > 0 -> floor(docId - 1, Long.MAX_VALUE)
-            else -> {
-                valid = false
-                exhausted = true
-            }
-        }
+        // Keys are unique, so the entry before the current one is the floor of the key just below it.
+        position(if (descending) cursor.previous() else cursor.next())
     }
 
     override fun seek(docId: Long, pre: Long) {

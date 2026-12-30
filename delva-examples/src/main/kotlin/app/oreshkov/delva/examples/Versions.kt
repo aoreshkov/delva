@@ -3,8 +3,9 @@
  *
  * Documents are immutable, so a new version of a record is a new document. `replace` inserts it and deletes the
  * version it supersedes in one atomic change, and only if that version is still there: when another writer replaced
- * it first, the replace conflicts and changes nothing, and the writer looks up the current version again. However many
- * writers save versions of one key at once, exactly one version stays visible, and a crash never leaves two or none.
+ * it first, the replace conflicts and changes nothing, and the writer looks up the current version again. Once a key
+ * has a version, however many writers save versions of it at once, exactly one version stays visible, and a crash never
+ * leaves two or none. Writers that save a key's first version at once can each insert one, as [saveVersion] says.
  */
 package app.oreshkov.delva.examples
 

@@ -16,8 +16,8 @@ import java.nio.file.Path
  * The store directories a project lists in the Delva tool window. One inside the project is kept in the project's
  * `delva.xml`, where the platform writes it relative to the project, so the list can be shared like run configurations.
  * One outside it, such as under a person's home, is kept in the workspace file, which isn't shared: its path is that
- * person's and means nothing on another machine. A directory outside the project that `delva.xml` already names stays
- * there, and listed, until it's removed.
+ * person's and means nothing on another machine. A directory outside the project that `delva.xml` names isn't listed:
+ * whoever commits the file could otherwise make the IDE read any directory, or connect to another host's share.
  */
 @Service(Service.Level.PROJECT)
 @State(name = "DelvaStores", storages = [Storage("delva.xml")])
@@ -33,8 +33,11 @@ internal class DelvaStoreList(project: Project) : SavedStoreList(project) {
         internal fun remove(dir: String): Boolean = dirs.remove(dir).also { if (it) incrementModificationCount() }
     }
 
-    /** The directories `delva.xml` names, then those the workspace file does, each in the order they were added. */
-    val stores: List<Path> get() = (state.dirs + local.state.dirs).distinct().map(::pathOf)
+    /** The directories `delva.xml` names inside the project, then those the workspace file does, each in the order they were added. */
+    val stores: List<Path> get() = (shared + local.state.dirs).distinct().map(::pathOf)
+
+    /** What `delva.xml` names inside the project, the only part of it that's listed. */
+    private val shared: List<String> get() = state.dirs.filter { isInProject(pathOf(it)) }
 
     /**
      * Adds [dir] at the end unless it's listed already, in `delva.xml` when it's inside the project and in the workspace
@@ -42,7 +45,7 @@ internal class DelvaStoreList(project: Project) : SavedStoreList(project) {
      */
     fun add(dir: Path): Path {
         val key = keyOf(dir)
-        if (key !in state.dirs && key !in local.state.dirs) {
+        if (key !in shared && key !in local.state.dirs) {
             (if (isInProject(dir)) state else local.state).add(key)
             changed()
         }

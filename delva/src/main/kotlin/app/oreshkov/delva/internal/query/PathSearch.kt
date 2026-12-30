@@ -1131,7 +1131,8 @@ internal class PathSearch(
                 else -> minOf(afterDocId, visibility.maxAllocatedDocId)
             }
             afterDocId < 0 -> 0L
-            mode == ResultMode.WHOLE_DOCUMENT -> afterDocId + 1
+            // A cursor is only checked for typos, so a crafted one can name the largest docId: past it is nothing.
+            mode == ResultMode.WHOLE_DOCUMENT -> if (afterDocId == Long.MAX_VALUE) afterDocId else afterDocId + 1
             else -> afterDocId
         }
         started = true

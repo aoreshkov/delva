@@ -83,7 +83,7 @@ internal class EngineSelectedNode(private val engine: ReadEngine, private val re
     override fun writeJsonTo(out: OutputStream, format: JsonFormat) {
         result.checkReadable()
         val address = HitAddress(result.docId, found.pre, false, found.located(), 0, 0, 0)
-        engine.withHitReader(result.fragments) { it.writeJson(address, out, format) }
+        keepingReachable(result) { engine.withHitReader(result.fragments) { it.writeJson(address, out, format) } }
     }
 
     override fun readJsonAsString(format: JsonFormat, maxChars: Int): String {

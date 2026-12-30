@@ -70,6 +70,9 @@ public class CreationOptions private constructor(
         documentKey,
     )
 
+    /** Options with every default; the JVM constructor without arguments, which the one above doesn't make. */
+    public constructor() : this(fragmentBytes = 64 * 1024)
+
     /** When not empty, only members with these keys are indexed (SPEC.md §4.1). */
     public val indexedKeys: Set<String> = immutableCopy(indexedKeys)
 

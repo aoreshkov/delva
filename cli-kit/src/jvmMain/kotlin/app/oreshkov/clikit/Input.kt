@@ -36,13 +36,17 @@ public sealed interface InputSource : ReadsStandardInput {
             }
     }
 
-    /** The file at [path]. */
+    /** The file at [path]; two are equal when their paths are. */
     public class File(public val path: Path) : InputSource {
         override val name: String get() = path.toString()
 
         override val readsStandardInput: Boolean get() = false
 
         override fun open(io: TerminalIo): InputStream = Files.newInputStream(path)
+
+        override fun equals(other: Any?): Boolean = other is File && other.path == path
+
+        override fun hashCode(): Int = path.hashCode()
 
         override fun toString(): String = "File($path)"
     }

@@ -5,7 +5,8 @@ import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 /**
- * A spinner and a counter on stderr, drawn only at a terminal, and never under `--quiet` (see [Output.progress]).
+ * A spinner and a counter on stderr, drawn only when stderr is a terminal ([TerminalIo.errInteractive]), and never
+ * under `--quiet` (see [Output.progress]).
  *
  * Deliberately not a progress-bar engine: a spinner, how far along, and a word on what it is doing. It redraws at
  * most every 100 milliseconds whatever the caller reports, so a callback made a million times costs a million
@@ -17,7 +18,7 @@ public class Progress(
     private val io: TerminalIo,
     private val label: String,
     private var total: Long? = null,
-    /** False draws nothing at all; true still draws only at a terminal. */
+    /** False draws nothing at all; true still draws only when stderr is a terminal. */
     private val enabled: Boolean = true,
     private val clock: TimeSource = TimeSource.Monotonic,
 ) {
@@ -38,7 +39,7 @@ public class Progress(
     public fun update(done: Long, total: Long? = this.total, detail: String? = null) {
         current = done
         this.total = total
-        if (!enabled || !io.interactive) return
+        if (!enabled || !io.errInteractive) return
         withLock(LOCK) {
             val last = lastDraw
             if (!interrupted && (last == null || last.elapsedNow() >= MIN_INTERVAL)) draw(done, total, detail)
@@ -71,7 +72,7 @@ public class Progress(
     public fun finish(message: String? = null) {
         val shownMessage = withLock(LOCK) {
             erase()
-            enabled && io.interactive && !interrupted
+            enabled && io.errInteractive && !interrupted
         }
         if (shownMessage) message?.let { io.errEntry("", it) }
     }
@@ -85,7 +86,7 @@ public class Progress(
         if (shown === this) shown = null
     }
 
-    public companion object {
+    internal companion object {
         private val MIN_INTERVAL = 100.milliseconds
         private const val CLEAR_TO_END = "\u001B[K"
 

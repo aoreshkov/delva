@@ -61,6 +61,9 @@ public class SystemTerminalIo(
      * for whatever the colour decision; elsewhere, yes. Down a pipe, no: nothing is drawn there.
      */
     override val escapesInterpreted: Boolean = interactive && VirtualTerminal.enable(),
+    /** At a terminal, whether stderr is one too, as [Tty.errInteractive] tells; down a pipe, no. */
+    override val errInteractive: Boolean = interactive && Tty.errInteractive,
+    override val errStyler: Styler = styler,
 ) : TerminalIo, BinaryPayload, InterruptRegistry {
 
     /**
@@ -263,8 +266,8 @@ public class SystemTerminalIo(
         private const val SHUTDOWN_FLUSH_MILLIS = 1_000L
 
         /**
-         * The instance a program actually uses, with colour decided once by [decideColour] and the
-         * width flag applied.
+         * The instance a program actually uses, with colour decided once by [decideColour], for stdout and for
+         * stderr, which gets none when it is redirected and stdout isn't, and the width flag applied.
          *
          * `--no-color` and `--width` arrive from the parsed globals, which is why this is a factory
          * rather than an object: the decision needs the command line, and making it twice is how
@@ -272,9 +275,12 @@ public class SystemTerminalIo(
          */
         public fun create(noColor: Boolean, widthOverride: Int? = null): SystemTerminalIo {
             val colour = decideColour(noColor)
+            // The force variables still colour a redirected stderr, as they do a redirected stdout.
+            val errColour = if (Tty.errInteractive) colour else decideColour(noColor, interactive = false)
             return SystemTerminalIo(
                 width = widthOverride ?: Tty.width,
                 styler = Styler(colour),
+                errStyler = Styler(errColour),
             )
         }
     }

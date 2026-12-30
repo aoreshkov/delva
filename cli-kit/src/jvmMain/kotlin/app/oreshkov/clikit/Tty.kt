@@ -26,6 +26,13 @@ public object Tty {
     public val interactive: Boolean = console != null && console.isTerminal()
 
     /**
+     * Whether stderr is an interactive terminal as well as stdout, so that `2> log` keeps progress lines and colour out
+     * of the log. The console speaks for stdin and stdout only, so this asks the platform, as [width] does: once, and
+     * only when [interactive]. When it can't be told, stderr is taken to be where stdout is.
+     */
+    public val errInteractive: Boolean by lazy { interactive && StreamTerminal.stderr() ?: true }
+
+    /**
      * The console's charset, probed rather than assumed.
      *
      * This decides whether box-drawing characters are safe. On a Windows console still running a

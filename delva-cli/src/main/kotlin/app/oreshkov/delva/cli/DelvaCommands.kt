@@ -73,11 +73,12 @@ internal object DelvaCommands {
 
     /**
      * `--json` writes one compact record per line, so it takes none of the layout flags that would say otherwise; and
-     * `--line-width` lays out indented JSON, so it contradicts `--compact`.
+     * `--line-width` and `--max-levels` lay out indented JSON, so they contradict `--compact`.
      */
     val formatConstraints: List<Constraint> = listOf(
         Constraint.Exclusive(pretty, compact),
         Constraint.Exclusive(compact, lineWidth),
+        Constraint.Exclusive(compact, maxLevels),
         Constraint.Exclusive(StandardOptions.json, pretty),
         Constraint.Exclusive(StandardOptions.json, maxLevels),
         Constraint.Exclusive(StandardOptions.json, lineWidth),

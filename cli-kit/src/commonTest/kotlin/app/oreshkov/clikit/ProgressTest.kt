@@ -36,6 +36,14 @@ class ProgressTest {
         val terminal = RecordingTerminalIo(interactive = true)
         Output(terminal, machineReadable = false, quiet = true).progress("x").apply { step(); finish("done") }
         assertEquals("", terminal.stderr)
+
+        // stdout at a terminal and stderr in a file, as under `2> log`.
+        val recording = RecordingTerminalIo(interactive = true)
+        val redirected = object : TerminalIo by recording {
+            override val errInteractive = false
+        }
+        Progress(redirected, "x").apply { step(); finish("done") }
+        assertEquals("", recording.stderr)
     }
 
     @Test

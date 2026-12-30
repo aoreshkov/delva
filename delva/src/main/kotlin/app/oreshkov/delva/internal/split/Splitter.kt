@@ -459,13 +459,20 @@ internal class Splitter(
             System.arraycopy(stringBuffer.array, 0, stringPrefix, 0, stringPrefix.size)
         }
         if (stringBig) {
-            while (stringBuffer.size > fragmentBytes) writeChunk()
+            // The chunks are cut from the front, and what is left moved down once, not after every chunk.
+            var start = 0
+            while (stringBuffer.size - start > fragmentBytes) start += writeChunk(start)
+            if (start > 0) {
+                stringBuffer.moveRange(start, 0, stringBuffer.size - start)
+                stringBuffer.truncate(stringBuffer.size - start)
+            }
         }
         if (!last) return
         inString = false
         hash.endString(valueHash, 0)
         if (stringBig) {
-            while (stringBuffer.size > 0) writeChunk()
+            var start = 0
+            while (start < stringBuffer.size) start += writeChunk(start)
             PayloadWriter.bigString(pending, stringBytes, stringChunks.toLong(), valueHash[0], valueHash[1], stringPrefix, 0)
         } else {
             PayloadWriter.strValue(pending, stringBuffer.array, 0, stringBuffer.size)
@@ -489,22 +496,24 @@ internal class Splitter(
         }
     }
 
-    /** Writes the next STRCHUNK: at most T bytes from the string buffer, ending on a code-point boundary. */
-    private fun writeChunk() {
-        val buffered = stringBuffer.size
+    /**
+     * Writes the next STRCHUNK: at most T bytes of the string buffer from [start], ending on a code-point boundary, and
+     * returns how many it took.
+     */
+    private fun writeChunk(start: Int): Int {
+        val buffered = stringBuffer.size - start
         var cut = minOf(buffered, fragmentBytes)
         if (cut < buffered) {
-            while (cut > 0 && stringBuffer.array[cut].toInt() and 0xC0 == 0x80) cut--
+            while (cut > 0 && stringBuffer.array[start + cut].toInt() and 0xC0 == 0x80) cut--
         }
         check(cut > 0)
         out.clear()
         PayloadWriter.keyTableCount(out, 0)
-        PayloadWriter.strValue(out, stringBuffer.array, 0, cut)
+        PayloadWriter.strValue(out, stringBuffer.array, start, cut)
         context.set(if (depth > 0) fPre[depth - 1] else -1, -1, pending.array, 0, 0, 0)
         emit(stringPre, FragmentKind.STRCHUNK, stringChunks++)
         if (depth > 0) fFlushed[depth - 1] += out.size
-        stringBuffer.moveRange(cut, 0, buffered - cut)
-        stringBuffer.truncate(buffered - cut)
+        return cut
     }
 
     private fun endScalar() {

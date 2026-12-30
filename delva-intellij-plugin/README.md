@@ -26,7 +26,8 @@ to 0.5.
   documents, the process that has it open as its writer, and the vector field of a store created with one. **Refresh**
   reads it again. A store inside the project is saved in `.idea/delva.xml`, relative to the project, so the list can
   be shared like run configurations; a store outside it, whose path is yours alone, in the workspace file, which isn't
-  shared. A shared `delva.xml` that already names a store outside the project keeps it until it's removed.
+  shared. A store a shared `delva.xml` names outside the project isn't listed, and in a project the IDE doesn't trust,
+  no store is opened until you select it.
 - Below that come the store's **documents**, a hundred at a time: in key order in a store created with a document key,
   in id order otherwise, each with its rough size. A double click or Enter opens a document in a read-only JSON
   editor, up to the IDE's size limit for code insight (`idea.max.intellisense.filesize`, 2.5 MB by default); `delva

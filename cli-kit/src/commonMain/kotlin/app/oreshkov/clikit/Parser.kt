@@ -283,9 +283,15 @@ public class Parser @ExperimentalCliKitApi constructor(
             if ('=' in arg) return false
             return known.named(arg)?.takesValue == true
         }
-        // `-svalue` and `-abc` are self-contained; a bare `-s` may take the next token.
-        if (arg.length != 2) return false
-        return known.firstOrNull { it.short == arg }?.takesValue == true
+        // Read as parseShortCluster reads it: `-svalue` and `-abc` are self-contained, but a cluster whose first option
+        // that takes a value is its last character, as `-s` and `-vs` are, takes the next token.
+        for (position in 1 until arg.length) {
+            val short = "-" + arg[position]
+            if (short == "-h" || short == "-V") return false
+            val spec = known.firstOrNull { it.short == short } ?: return false
+            if (spec.takesValue) return position == arg.length - 1
+        }
+        return false
     }
 
     /** What has been read so far; the maps are keyed by handle, so [OptionValues] is read by handle too. */

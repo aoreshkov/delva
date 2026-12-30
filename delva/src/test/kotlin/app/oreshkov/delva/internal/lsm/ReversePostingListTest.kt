@@ -8,6 +8,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 
 /**
  * [ReversePostingListCursor] against the list it reads: every group last first, seeks to the last group at or below a
@@ -154,6 +155,53 @@ class ReversePostingListTest {
                     at--
                     assertEquals(if (at >= 0) groups[at].docId else -1, cursor.docId, "previous")
                 }
+            }
+        }
+    }
+
+    @Test
+    fun `a block of more groups than the writer puts in one is rejected, not buffered`() {
+        // One block with no skip table ends where the list does, so only the cap keeps a crafted value from filling
+        // the heap of a reverse read.
+        for (groups in listOf(PostingListWriter.GROUPS_PER_BLOCK, PostingListWriter.GROUPS_PER_BLOCK + 1)) {
+            val out = GrowableBytes(64)
+            out.writeVarLong(groups.toLong())
+            out.writeVarLong(groups.toLong())
+            out.writeVarLong(1)
+            repeat(groups) {
+                out.writeVarLong(if (it == 0) 0 else 1)
+                out.writeVarLong(1)
+                out.writeVarLong(3)
+                out.writeBytes(ByteArray(3), 0, 3)
+            }
+            val bytes = out.toByteArray()
+            val backward = runCatching {
+                val cursor = open(bytes)
+                var n = 0
+                while (cursor.docId >= 0) {
+                    n++
+                    cursor.previous()
+                }
+                n
+            }
+            val forward = runCatching {
+                val input = ValueInput()
+                input.openInline(bytes, 0, bytes.size, "test")
+                val cursor = PostingListCursor()
+                cursor.open(input)
+                var n = 0
+                while (cursor.docId != Long.MAX_VALUE) {
+                    n++
+                    cursor.next()
+                }
+                n
+            }
+            if (groups == PostingListWriter.GROUPS_PER_BLOCK) {
+                assertEquals(groups, backward.getOrThrow())
+                assertEquals(groups, forward.getOrThrow())
+            } else {
+                assertIs<CorruptionException>(backward.exceptionOrNull())
+                assertIs<CorruptionException>(forward.exceptionOrNull())
             }
         }
     }

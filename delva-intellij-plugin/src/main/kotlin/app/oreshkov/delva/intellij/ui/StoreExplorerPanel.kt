@@ -6,6 +6,7 @@ import app.oreshkov.delva.intellij.actions.addStore
 import app.oreshkov.delva.intellij.store.DelvaStoreList
 import app.oreshkov.delva.intellij.store.DelvaStoresService
 import app.oreshkov.delva.intellij.store.StoreSummary
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionManager
@@ -123,7 +124,8 @@ internal class StoreExplorerPanel(private val project: Project) : SimpleToolWind
         model.replaceAll(current)
         when {
             selected != null && selected in current -> select(selected)
-            current.isNotEmpty() -> list.selectedIndex = 0
+            // Selecting a store reads it, and a project that isn't trusted may list stores made to attack the reader.
+            current.isNotEmpty() && TrustedProjects.isProjectTrusted(project) -> list.selectedIndex = 0
             else -> showSelected()
         }
     }

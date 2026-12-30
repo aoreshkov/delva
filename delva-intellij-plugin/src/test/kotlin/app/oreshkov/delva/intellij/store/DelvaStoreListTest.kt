@@ -62,16 +62,24 @@ class DelvaStoreListTest : BasePlatformTestCase() {
         assertEquals(listOf(inside), list.stores)
     }
 
-    fun `test still lists, and removes, a directory outside the project that the shared list names`() {
+    fun `test doesn't list a directory outside the project that the shared list names`() {
         val outside = root.resolve("shared")
-        list.loadState(DelvaStoreList.Paths().apply { dirs.add(key(outside)) })
-        assertEquals(listOf(outside), list.stores)
+        val base = Path.of(project.basePath!!)
+        val inside = base.resolve("data")
+        list.loadState(DelvaStoreList.Paths().apply {
+            dirs.add(key(outside))
+            dirs.add(key(base.resolve("data").resolve("..").resolve("..").resolve("escaped")))
+            dirs.add("//host/share/store")
+            dirs.add(key(inside))
+        })
+        assertEquals(listOf(inside), list.stores)
 
-        assertEquals("adding it again changes nothing", outside, list.add(outside))
-        assertEquals(emptyList<String>(), local.state.dirs)
+        assertEquals("a person can still add it, to the workspace file", outside, list.add(outside))
+        assertEquals(listOf(key(outside)), local.state.dirs)
+        assertEquals(listOf(inside, outside), list.stores)
 
         assertTrue(list.remove(outside))
-        assertEquals(emptyList<Path>(), list.stores)
+        assertEquals(listOf(inside), list.stores)
     }
 
     fun `test saves the list in order, as system-independent paths`() {

@@ -440,7 +440,7 @@ public class Program @ExperimentalCliKitApi constructor(
                 is Expansion.Expanded -> dispatch(expansion.args, io)
                 is Expansion.Unreadable -> {
                     // The command line names a file it can't have, so no usage line: nothing about its syntax is wrong.
-                    io.errEntry("error: ", expansion.message, io.styler::red)
+                    io.errEntry("error: ", expansion.message, io.errStyler::red)
                     ExitStatus.NO_INPUT
                 }
             }
@@ -448,7 +448,7 @@ public class Program @ExperimentalCliKitApi constructor(
             io.flush()
         }
         val state = io.stdoutState()
-        if (state == StdoutState.Failed) io.errEntry("error: ", "could not write to standard output", io.styler::red)
+        if (state == StdoutState.Failed) io.errEntry("error: ", "could not write to standard output", io.errStyler::red)
         return if (state != StdoutState.Written && status == ExitStatus.OK) ExitStatus.IO_ERR else status
     }
 
@@ -469,15 +469,15 @@ public class Program @ExperimentalCliKitApi constructor(
             }
 
             is ParseResult.UsageError -> {
-                io.errEntry("error: ", parsed.message, io.styler::red)
+                io.errEntry("error: ", parsed.message, io.errStyler::red)
                 parsed.suggestion?.let { io.errLine("       did you mean ${TerminalText.escape(it)}?") }
-                io.errLine(help.usageLine(parsed.path))
+                io.errLine(HelpRenderer(io.errStyler).usageLine(parsed.path))
                 ExitStatus.USAGE
             }
 
             // The command line was fine, so a usage line would only send the reader looking in the wrong place.
             is ParseResult.ConfigurationError -> {
-                io.errEntry("error: ", parsed.message, io.styler::red)
+                io.errEntry("error: ", parsed.message, io.errStyler::red)
                 ExitStatus.CONFIG
             }
 
@@ -528,8 +528,8 @@ public class Program @ExperimentalCliKitApi constructor(
     }
 
     private fun report(failure: CommandFailure, invocation: ParseResult.Invocation, io: TerminalIo): Int {
-        io.errEntry("error: ", failure.message.orEmpty(), io.styler::red)
-        if (failure.showUsage) io.errLine(HelpRenderer(io.styler).usageLine(invocation.path))
+        io.errEntry("error: ", failure.message.orEmpty(), io.errStyler::red)
+        if (failure.showUsage) io.errLine(HelpRenderer(io.errStyler).usageLine(invocation.path))
         return failure.status
     }
 }
@@ -545,7 +545,7 @@ private const val MAX_HELP_WIDTH = 100
  * [verbose] or how to get it; answers [ExitStatus.SOFTWARE].
  */
 internal fun reportBug(error: Throwable, program: String, verbose: Boolean, io: TerminalIo): Int {
-    io.errEntry("internal error: ", error.message ?: error::class.simpleName.orEmpty(), io.styler::red)
+    io.errEntry("internal error: ", error.message ?: error::class.simpleName.orEmpty(), io.errStyler::red)
     if (verbose) {
         io.errLine(TerminalText.stackTrace(error))
     } else {

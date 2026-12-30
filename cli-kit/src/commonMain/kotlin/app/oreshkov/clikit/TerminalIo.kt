@@ -32,6 +32,18 @@ public interface TerminalIo {
     /** Whether stdout is an interactive terminal — the one question colour and progress turn on. */
     public val interactive: Boolean
 
+    /**
+     * Whether stderr is an interactive terminal as well as stdout: [Progress] draws only then, so a program run with
+     * `2> log` keeps its progress lines out of the log. [interactive] unless a terminal knows better.
+     */
+    public val errInteractive: Boolean get() = interactive
+
+    /**
+     * Applies the colours of what goes to stderr, such as the `error:` label: [styler] unless a terminal knows better, as
+     * one whose stderr is redirected where its stdout isn't does.
+     */
+    public val errStyler: Styler get() = styler
+
     /** Columns to fit output to: tables, and help pages up to 100. */
     public val width: Int
 

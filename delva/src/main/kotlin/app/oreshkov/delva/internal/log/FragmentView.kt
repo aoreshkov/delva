@@ -41,7 +41,8 @@ internal class FragmentView {
 
     val compressed: Boolean get() = codecId != FragmentCodecs.NONE
 
-    private val reader = ByteReader(EMPTY)
+    /** What records are decoded with into this view, so that a read allocates no reader of its own. */
+    internal val reader = ByteReader(EMPTY)
 
     fun slice(): PayloadSlice = PayloadSlice(bytes, payloadOffset, payloadLength)
 
