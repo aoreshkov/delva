@@ -13,6 +13,10 @@ import kotlin.test.assertTrue
 class StoreOptionsTest {
     @Test
     fun `the defaults are the documented ones`() {
+        // What Java calls for the defaults, rather than spelling each one out.
+        for (options in listOf(CreationOptions::class.java, StoreOptions::class.java)) {
+            assertTrue(Modifier.isPublic(options.getConstructor().modifiers), options.simpleName)
+        }
         val creation = CreationOptions()
         assertEquals(64 * 1024, creation.fragmentBytes)
         assertTrue(creation.hashTerms)

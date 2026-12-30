@@ -88,6 +88,26 @@ class ParserTest {
     }
 
     @Test
+    fun `a cluster ending in an option that takes a value takes the next word, even one naming a subcommand`() {
+        val dir = Option.Single("--dir", Converters.string, short = "-d")
+        val tree = CommandSpec("tool", options = listOf(dir, StandardOptions.verbose), subcommands = listOf(CommandSpec("store")))
+        fun parsed(vararg args: String): ParseResult.Invocation =
+            Parser(tree).parse(arrayOf(*args)).also { assertIs<ParseResult.Invocation>(it, "${args.toList()}: $it") } as ParseResult.Invocation
+
+        for ((args, value) in listOf(
+            listOf("-vd", "/data", "store") to "/data",
+            listOf("-vd", "store", "store") to "store",
+            listOf("-vd/data", "store") to "/data",
+            listOf("-dv", "store") to "v",
+        )) {
+            val invocation = parsed(*args.toTypedArray())
+            assertEquals("tool store", invocation.commandLine(), "$args")
+            assertEquals(value, invocation.values[dir], "$args")
+        }
+        assertTrue(parsed("-vd", "/data", "store").values[StandardOptions.verbose])
+    }
+
+    @Test
     fun `an inline value containing an equals sign keeps everything after the first one`() {
         val parsed = invocation("request", "get", "-a", "alice", "--param=filter=a=b", "game.startup")
         assertEquals(listOf("filter" to "a=b"), parsed.values[TestCommands.param])

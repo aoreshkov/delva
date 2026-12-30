@@ -73,7 +73,8 @@ class HelpWrapPropertyTest {
         for (seed in seeds) {
             try {
                 property(Random(seed))
-            } catch (failure: AssertionError) {
+            } catch (failure: Throwable) {
+                // Whatever the code under test throws, not only a failed assertion, needs the seed to be replayed.
                 throw AssertionError("case failed (seed=$seed)\n  reproduce with: -Ddelva.seed=$seed", failure)
             }
         }

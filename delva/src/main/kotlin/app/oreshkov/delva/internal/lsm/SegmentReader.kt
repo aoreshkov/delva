@@ -389,6 +389,17 @@ internal class SegmentCursor(
     private var savedPosition = 0
     private var savedEntryIndex = 0
 
+    // The entries of one restart interval, for [previous]: keys one after another, the rest offsets from the block start.
+    private var backBlock = -1
+    private var backGroup = -1
+    private val backKeys = GrowableBytes(64)
+    private val backKeyStarts = IntArray(SegmentFormat.RESTART_INTERVAL + 1)
+    private val backLengths = IntArray(SegmentFormat.RESTART_INTERVAL)
+    private val backExternal = BooleanArray(SegmentFormat.RESTART_INTERVAL)
+    private val backOffsets = IntArray(SegmentFormat.RESTART_INTERVAL)
+    private val backExternalOffsets = LongArray(SegmentFormat.RESTART_INTERVAL)
+    private val backPositions = IntArray(SegmentFormat.RESTART_INTERVAL)
+
     /** Positions on the first entry with a key ≥ the target; false if there is none. */
     fun seekCeiling(target: ByteArray, offset: Int = 0, length: Int = target.size): Boolean {
         val b = segment.blockFor(target, offset, length)
@@ -446,6 +457,54 @@ internal class SegmentCursor(
         return decodeNext() || corruptEmpty()
     }
 
+    /**
+     * Moves to the entry before the current one; false when it was the first. Keys are prefix-compressed forwards, so
+     * the entries of a restart interval are decoded together and kept: stepping back through a block decodes each entry
+     * about once, not once per step from its restart point.
+     */
+    fun previous(): Boolean {
+        if (!valid) return false
+        // entryIndex counts the entries decoded so far, the current one included.
+        val target = entryIndex - 2
+        if (target < 0) return if (blockIndex == 0) invalid() else lastOf(blockIndex - 1)
+        val group = target / SegmentFormat.RESTART_INTERVAL
+        if (backBlock != blockIndex || backGroup != group) decodeGroup(group)
+        val i = target - group * SegmentFormat.RESTART_INTERVAL
+        key.clear()
+        key.writeBytes(backKeys.array, backKeyStarts[i], backKeyStarts[i + 1] - backKeyStarts[i])
+        valueLength = backLengths[i]
+        valueExternal = backExternal[i]
+        valueBytes = if (valueExternal) EMPTY else bytes
+        valueOffset = blockStart + backOffsets[i]
+        externalOffset = backExternalOffsets[i]
+        position = blockStart + backPositions[i]
+        entryIndex = target + 1
+        valid = true
+        return true
+    }
+
+    /** Decodes restart interval [group] of the current block into the `back` arrays, for [previous]. */
+    private fun decodeGroup(group: Int) {
+        position = restartOffset(group)
+        entryIndex = group * SegmentFormat.RESTART_INTERVAL
+        key.clear()
+        backKeys.clear()
+        var n = 0
+        while (n < SegmentFormat.RESTART_INTERVAL && decodeNext()) {
+            backKeyStarts[n] = backKeys.size
+            backKeys.writeBytes(key.array, 0, key.size)
+            backLengths[n] = valueLength
+            backExternal[n] = valueExternal
+            backOffsets[n] = valueOffset - blockStart
+            backExternalOffsets[n] = externalOffset
+            backPositions[n] = position - blockStart
+            n++
+        }
+        backKeyStarts[n] = backKeys.size
+        backBlock = blockIndex
+        backGroup = group
+    }
+
     /** Points [input] at the current entry's value. */
     fun openValue(input: ValueInput) {
         check(valid)
@@ -487,12 +546,20 @@ internal class SegmentCursor(
         }
     }
 
+    /** Positions on block [b]'s last entry, decoding from its last restart point: the entries before it can't be last. */
     private fun lastOf(b: Int): Boolean {
         loadBlock(b)
-        position = blockStart
-        entryIndex = 0
+        val last = LittleEndian.getInt(bytes, blockEnd - 8) - 1
+        if (last < 0) corruptEmpty()
+        position = restartOffset(last)
+        entryIndex = last * SegmentFormat.RESTART_INTERVAL
         key.clear()
-        while (decodeNext()) save()
+        var found = false
+        while (decodeNext()) {
+            save()
+            found = true
+        }
+        if (!found) corruptEmpty()
         restore()
         return true
     }

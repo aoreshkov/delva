@@ -189,6 +189,36 @@ internal class Engine private constructor(
         val recovered = Recovery(this, dir).run()
         files = recovered.files
         indexes = recovered.indexes
+        try {
+            start(recovered)
+        } catch (t: Throwable) {
+            abandonStart(t)
+            throw t
+        }
+    }
+
+    /**
+     * Undoes a start that failed after recovery: [open] releases the lock next, and no thread may go on writing to the
+     * store, nor a file stay open, once another process can take it. Failures on the way are added to [failure].
+     */
+    private fun abandonStart(failure: Throwable) {
+        fun step(block: () -> Unit) {
+            try {
+                block()
+            } catch (t: Throwable) {
+                failure.addSuppressed(t)
+            }
+        }
+        state.set(State.CLOSED)
+        if (::reclaimer.isInitialized) step { reclaimer.stop() }
+        if (::writer.isInitialized) step { writer.stop() }
+        step { indexes.close() }
+        step { files.close() }
+        step { codecs.close() }
+    }
+
+    /** Builds the writer and the reclaimer over what recovery found, and starts the store's threads. */
+    private fun start(recovered: Recovered) {
         dictionary = recovered.dictionary
         registry = DocIdRegistry(recovered.nextDocId, recovered.lastLsn, recovered.aborted, recovered.deleted)
         largeLanes = LargeLanes((1..options.largeLanes).map { id -> LargeLane(id, recovered.largeLanes[id] ?: LogLane(files, control = false, laneId = id, active = null)) }, this)

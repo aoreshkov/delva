@@ -99,7 +99,7 @@ public class Output(
     /** Decoration: what happened, how long it took, what was skipped. Never the payload. */
     public fun notice(message: String) {
         if (quiet) return
-        io.errEntry("", message, lineStyle = io.styler::dim)
+        io.errEntry("", message, lineStyle = io.errStyler::dim)
     }
 
     /**
@@ -107,13 +107,13 @@ public class Output(
      * status says something failed. Unlike notices and warnings, never silenced by [quiet].
      */
     public fun error(message: String) {
-        io.errEntry("error: ", message, labelStyle = io.styler::red)
+        io.errEntry("error: ", message, labelStyle = io.errStyler::red)
     }
 
     /** A warning on stderr, `warning: <message>`; silenced by [quiet]. */
     public fun warn(message: String) {
         if (quiet) return
-        io.errEntry("warning: ", message, labelStyle = io.styler::yellow)
+        io.errEntry("warning: ", message, labelStyle = io.errStyler::yellow)
     }
 
     /**
@@ -135,7 +135,7 @@ public class Output(
             LogLevel.DEBUG -> verbose && !quiet
         }
         if (!shown) return
-        val styler = io.styler
+        val styler = io.errStyler
         val label = level.name.padEnd(LogLevel.WIDTH)
         val head = buildString {
             if (stamp != null) append(styler.dim(stamp)).append(' ')

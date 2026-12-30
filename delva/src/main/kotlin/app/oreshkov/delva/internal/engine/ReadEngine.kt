@@ -595,7 +595,11 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
 
     override fun verify(progress: VerifyProgress): VerifyReport {
         checkUsable()
-        return Scrub(this, openScrubView(), progress).run()
+        val report = Scrub(this, openScrubView(), progress).run()
+        // A close during the scrub makes every file it still had to read unreadable, which is no damage of the store's:
+        // the call fails as any other that races close does.
+        checkUsable()
+        return report
     }
 
     // ---- compare --------------------------------------------------------------------------------------------------
@@ -689,15 +693,40 @@ internal abstract class ReadEngine(val options: EngineOptions) : BlockingReadabl
         }
     }
 
-    /** UTF-8 of a document given as a string; unpaired surrogates reject it as [RejectReason.INVALID_UTF8]. */
+    /**
+     * UTF-8 of a document given as a string. Text with an unpaired surrogate has no UTF-8, wherever the surrogate is, so
+     * it is rejected as [RejectReason.INVALID_UTF8], at the offset the surrogate would take in the UTF-8.
+     */
     protected fun utf8Document(json: String): ByteArray {
         val encoder = Charsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         val bytes = try {
             encoder.encode(CharBuffer.wrap(json))
         } catch (_: CharacterCodingException) {
-            throw DocumentRejectedException(RejectReason.INVALID_UTF8, -1, detail = "the string has an unpaired surrogate")
+            throw DocumentRejectedException(RejectReason.INVALID_UTF8, unpairedSurrogateOffset(json), detail = "the string has an unpaired surrogate")
         }
         return ByteArray(bytes.remaining()).also { bytes.get(it) }
+    }
+
+    /** The UTF-8 offset of [json]'s first unpaired surrogate, or -1 when it has none. */
+    private fun unpairedSurrogateOffset(json: String): Long {
+        var offset = 0L
+        var i = 0
+        while (i < json.length) {
+            val c = json[i]
+            when {
+                c.isHighSurrogate() && i + 1 < json.length && json[i + 1].isLowSurrogate() -> {
+                    offset += 4
+                    i += 2
+                    continue
+                }
+                c.isSurrogate() -> return offset
+                c.code < 0x80 -> offset += 1
+                c.code < 0x800 -> offset += 2
+                else -> offset += 3
+            }
+            i++
+        }
+        return -1
     }
 
     /** A comparison and the temporary fragments of its JSON operands. */

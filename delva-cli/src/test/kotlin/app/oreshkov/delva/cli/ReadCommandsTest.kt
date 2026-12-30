@@ -104,6 +104,7 @@ class ReadCommandsTest {
             arrayOf("get", "1", "--json", "--pretty") to "--json cannot be combined with --pretty",
             arrayOf("--json", "get", "1", "--max-levels", "2") to "--json cannot be combined with --max-levels",
             arrayOf("get", "1", "--compact", "--line-width", "60") to "--compact cannot be combined with --line-width",
+            arrayOf("get", "1", "--compact", "--max-levels", "2") to "--compact cannot be combined with --max-levels",
             arrayOf("get", "1", "--line-width", "60", "--json") to "--json cannot be combined with --line-width",
         )) {
             val result = program.record(*args)

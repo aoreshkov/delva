@@ -22,6 +22,7 @@ import app.oreshkov.delva.internal.types.TypeIndexView
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.lang.ref.Cleaner
+import java.lang.ref.Reference
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.Flow
 
@@ -171,7 +172,7 @@ internal class EngineSearchHit(private val engine: ReadEngine, private val resul
         get() {
             if (address.typeId != HitAddress.TYPE_UNKNOWN) return engine.nameOf(result.names, address.typeId)
             result.checkReadable()
-            return engine.nameOf(result.names, result.types.typeIdOf(address.docId, address.pre))
+            return keepingReachable(result) { engine.nameOf(result.names, result.types.typeIdOf(address.docId, address.pre)) }
         }
 
     private var key: String? = null
@@ -183,7 +184,7 @@ internal class EngineSearchHit(private val engine: ReadEngine, private val resul
             val keys = result.keys ?: return null
             if (!keyRead) {
                 result.checkReadable()
-                key = keys.keyOf(address.docId)?.let(DocumentKeys::decode)
+                key = keepingReachable(result) { keys.keyOf(address.docId)?.let(DocumentKeys::decode) }
                 keyRead = true
             }
             return key
@@ -197,7 +198,7 @@ internal class EngineSearchHit(private val engine: ReadEngine, private val resul
             result.checkReadable()
             val path = when {
                 address.wholeDocument || address.pre == 0L -> "$"
-                else -> StoredDocument(result.fragments, address.docId).nodeWithPath(address.pre).normalizedPath()
+                else -> keepingReachable(result) { StoredDocument(result.fragments, address.docId).nodeWithPath(address.pre).normalizedPath() }
             }
             normalizedPath = path
             return path
@@ -209,14 +210,14 @@ internal class EngineSearchHit(private val engine: ReadEngine, private val resul
         get() {
             if (size < 0) {
                 result.checkReadable()
-                size = engine.withHitReader(result.fragments) { it.encodedSize(address) }
+                size = keepingReachable(result) { engine.withHitReader(result.fragments) { it.encodedSize(address) } }
             }
             return size
         }
 
     override fun writeJsonTo(out: OutputStream, format: JsonFormat) {
         result.checkReadable()
-        engine.withHitReader(result.fragments) { it.writeJson(address, out, format) }
+        keepingReachable(result) { engine.withHitReader(result.fragments) { it.writeJson(address, out, format) } }
     }
 
     override fun readJsonAsString(format: JsonFormat, maxChars: Int): String {
@@ -231,6 +232,18 @@ internal class EngineSearchHit(private val engine: ReadEngine, private val resul
 
 /** Releases the versions of search and select results that were never closed. */
 internal val RESULT_CLEANER: Cleaner = Cleaner.create()
+
+/**
+ * Runs [block], which reads through [result]'s version, keeping [result] reachable until it returns. Nothing need refer
+ * to a result, nor to its hit, while a read is under way, and [RESULT_CLEANER] would release the version of one
+ * collected then, closing the files the read is in.
+ */
+internal inline fun <T> keepingReachable(result: Any, block: () -> T): T =
+    try {
+        block()
+    } finally {
+        Reference.reachabilityFence(result)
+    }
 
 /** Releases a result's version once: on close, or when the result was garbage collected without it. */
 internal class VersionPin(private val version: Version) : Runnable {

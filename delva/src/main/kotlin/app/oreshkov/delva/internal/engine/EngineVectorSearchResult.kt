@@ -70,7 +70,7 @@ internal class EngineVectorHit(
     override val type: String?
         get() {
             result.checkReadable()
-            return engine.nameOf(result.names, result.types.typeIdOf(address.docId, 0))
+            return keepingReachable(result) { engine.nameOf(result.names, result.types.typeIdOf(address.docId, 0)) }
         }
 
     private var key: String? = null
@@ -81,7 +81,7 @@ internal class EngineVectorHit(
             val keys = result.keys ?: return null
             if (!keyRead) {
                 result.checkReadable()
-                key = keys.keyOf(address.docId)?.let(DocumentKeys::decode)
+                key = keepingReachable(result) { keys.keyOf(address.docId)?.let(DocumentKeys::decode) }
                 keyRead = true
             }
             return key
@@ -93,14 +93,14 @@ internal class EngineVectorHit(
         get() {
             if (size < 0) {
                 result.checkReadable()
-                size = engine.withHitReader(result.fragments) { it.encodedSize(address) }
+                size = keepingReachable(result) { engine.withHitReader(result.fragments) { it.encodedSize(address) } }
             }
             return size
         }
 
     override fun writeJsonTo(out: OutputStream, format: JsonFormat) {
         result.checkReadable()
-        engine.withHitReader(result.fragments) { it.writeJson(address, out, format) }
+        keepingReachable(result) { engine.withHitReader(result.fragments) { it.writeJson(address, out, format) } }
     }
 
     override fun readJsonAsString(format: JsonFormat, maxChars: Int): String {

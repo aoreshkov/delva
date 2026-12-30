@@ -300,4 +300,6 @@ export PUBLISH_TOKEN=...
 
 - No absolute paths from a development machine, and no e-mail address other than the public one, in the build files,
   tests, golden files or POM.
-- `LICENSE` and `NOTICE` are current; both are packaged into every jar under `META-INF`.
+- `LICENSE` and `NOTICE` are current. The jars of `delva` and `delva-kotlinx-serialization` package both under
+  `META-INF`, and delva-cli's distribution holds both; cli-kit's and cli-kit-testing's jars package only `LICENSE`, as
+  `NOTICE` is about code in the engine module.

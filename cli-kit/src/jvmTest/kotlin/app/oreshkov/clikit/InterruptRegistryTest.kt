@@ -76,6 +76,7 @@ class InterruptRegistryTest {
     fun `the hook clears the progress line on screen before the actions run`() {
         val terminal = SystemTerminalIo(
             interactive = true, stdout = PrintStream(ByteArrayOutputStream()), stderr = PrintStream(err, true, Charsets.UTF_8), escapesInterpreted = true,
+            errInteractive = true,
         )
         try {
             terminal.onInterrupt { terminal.errLine("stopping") }

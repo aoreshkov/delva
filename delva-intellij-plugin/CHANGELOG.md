@@ -16,7 +16,7 @@ Each version's section becomes the plugin's change notes on JetBrains Marketplac
 ### Changed
 
 - A store outside the project is listed in the workspace file, which isn't shared, rather than in `.idea/delva.xml`.
-  A store inside the project is still shared there, and one outside it that `delva.xml` already names stays listed.
+  A store inside the project is still shared there, and one outside it that `delva.xml` names is no longer listed.
 - Messages spell out "could not", "cannot" and "is not", as the IDE's own do.
 
 ### Fixed
@@ -32,6 +32,14 @@ Each version's section becomes the plugin's change notes on JetBrains Marketplac
 - Notifications show a key, a directory or a message with `<` or `&` in it as it is, rather than read it as HTML.
 - Opening a large document twice before it was read shows it in one editor tab, not two.
 - Screen readers hear why a store's documents could not be read.
+- The **Types** tab lists the rest of a page's objects when a document among them is deleted while it is read, rather
+  than failing, or staying at "Loading…" after the store was reset.
+
+### Security
+
+- A project the IDE doesn't trust no longer has its first store opened when the **Delva** tool window shows, and a
+  store `.idea/delva.xml` names outside the project is not listed, so a cloned repository can't make the IDE read
+  files, or connect to a network share, of its choosing.
 
 ## [0.5.0] - 2026-12-06
 

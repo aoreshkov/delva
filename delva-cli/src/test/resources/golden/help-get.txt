@@ -52,6 +52,7 @@ Environment:
 Notes:
   --pretty and --compact cannot be combined
   --compact and --line-width cannot be combined
+  --compact and --max-levels cannot be combined
   --json and --pretty cannot be combined
   --json and --max-levels cannot be combined
   --json and --line-width cannot be combined

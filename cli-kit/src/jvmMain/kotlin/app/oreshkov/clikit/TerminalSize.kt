@@ -100,3 +100,26 @@ internal object TerminalSize {
     /** `ws_col` of a `struct winsize`; 0 when the terminal doesn't know its size. */
     internal fun winsizeColumns(size: MemorySegment): Int = size.get(SHORT, WS_COL_OFFSET).toInt() and 0xFFFF
 }
+
+/**
+ * Whether stderr is a terminal, which `System.console()` doesn't tell: on Windows, whether it is on a console; on Linux
+ * and macOS, `isatty(2)`. As in [TerminalSize], every failure is `null`, never an exception.
+ */
+internal object StreamTerminal {
+    private const val STDERR_FILENO = 2
+
+    private val osName: String = System.getProperty("os.name").orEmpty().lowercase()
+
+    fun stderr(): Boolean? = runCatching {
+        if (osName.startsWith("windows")) {
+            VirtualTerminal.isConsole(VirtualTerminal.STD_ERROR_HANDLE)
+        } else {
+            val linker = Linker.nativeLinker()
+            val isatty = linker.downcallHandle(
+                linker.defaultLookup().find("isatty").orElseThrow(),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
+            )
+            isatty.invokeExact(STDERR_FILENO) as Int == 1
+        }
+    }.getOrNull()
+}

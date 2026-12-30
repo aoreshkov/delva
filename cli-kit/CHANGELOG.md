@@ -12,6 +12,9 @@ listed in [Delva's changelog](../CHANGELOG.md#010---2026-10-15).
 
 - Both jars are named JPMS modules, `app.oreshkov.clikit` and `app.oreshkov.clikit.testing`, rather than automatic
   ones, so a modular program can require them and `jlink` can link it, the kit included, into a runtime image.
+- `TerminalIo.errInteractive` and `TerminalIo.errStyler`, and `Tty.errInteractive`: whether stderr is a terminal as
+  well as stdout, and the colours of what goes there. `SystemTerminalIo` takes both as parameters, which changes its
+  JVM constructor.
 
 ### Changed
 
@@ -22,10 +25,14 @@ listed in [Delva's changelog](../CHANGELOG.md#010---2026-10-15).
 - `ParseResult.Help` is no longer a data class, and only the parser makes one.
 - Once stdout failed, writing more to the payload stream throws an `IOException`, so a command whose reader left, or
   whose disk is full, stops rather than produce the rest. `Program.run` answers with exit status 74, as before.
+- With stderr redirected and stdout at a terminal, as under `2> log`, progress lines aren't drawn and stderr gets no
+  colour, which before followed stdout.
+- Two `InputSource.File` with the same path are equal, and so are `InlineOrFile.FromInput` of them.
 
 ### Removed
 
-- `Progress.clearShown()` is internal: the terminal's shutdown hook is what calls it.
+- `Progress.clearShown()` is internal: the terminal's shutdown hook is what calls it. So is `Progress.Companion`, which
+  has nothing public left.
 
 ### Fixed
 
@@ -37,6 +44,9 @@ listed in [Delva's changelog](../CHANGELOG.md#010---2026-10-15).
 - A user or system configuration file whose path goes through something that isn't a directory counts as missing, like
   any other that doesn't exist, rather than stopping the program.
 - A duration of thousands of characters is refused rather than ending in a `StackOverflowError`.
+- A cluster of short options that ends in one taking a value, such as `-vd /data`, takes the next word as that value
+  before a subcommand too, where the word was read as a subcommand.
+- A fish completion script keeps a help summary or choice with a backslash in it, which left its quote open.
 
 ### Security
 

@@ -64,6 +64,18 @@ class CompletionGeneratorTest {
     }
 
     @Test
+    fun `fish gets a backslash and a quote in a description escaped as fish reads single quotes`() {
+        val tree = CommandSpec(
+            "demo",
+            options = listOf(Option.Flag("--root", help = "Directory, such as C:\\")),
+            subcommands = listOf(CommandSpec("run", help = "Runs 'it'")),
+        )
+        val script = generator.generate(Shell.Fish, tree)
+        assertContains(script, "-d 'Directory, such as C:\\\\'")
+        assertContains(script, "-d 'Runs \\'it\\''")
+    }
+
+    @Test
     fun `aliases at two levels add ways to type a place, not lines for each`() {
         fun tree(aliased: Boolean): CommandSpec {
             fun others(vararg names: String) = if (aliased) names.toList() else emptyList()

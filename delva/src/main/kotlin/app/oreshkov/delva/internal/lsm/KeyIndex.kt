@@ -437,7 +437,7 @@ internal class KeyIndexView(
         }
     }
 
-    /** From [bound] up, or for [descending] from [bound] down: each step floors strictly below the current entry. */
+    /** From [bound] up, or for [descending] from [bound] down, an entry at a time. */
     private class SegmentKeySource(private val segment: SegmentReader, bound: ByteArray, private val descending: Boolean) : KeySource {
         private val cursor = segment.cursor()
         override var valid: Boolean = false
@@ -453,14 +453,7 @@ internal class KeyIndexView(
 
         override fun next() {
             if (!valid) return
-            if (!descending) {
-                position(cursor.next())
-                return
-            }
-            val k = cursor.key
-            // Strictly below `(key, docId)`: `(key, docId - 1)`, or below every entry of the key.
-            val below = if (docId > 0) k.array.copyOf(k.size).also { BigEndian.putLong(it, k.size - 8, docId - 1) } else k.array.copyOf(k.size - 8)
-            position(cursor.seekFloor(below))
+            position(if (descending) cursor.previous() else cursor.next())
         }
 
         private fun position(found: Boolean) {

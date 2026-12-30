@@ -2,7 +2,10 @@ package app.oreshkov.delva.internal.engine
 
 import app.oreshkov.delva.CreationOptions
 import app.oreshkov.delva.Cursor
+import app.oreshkov.delva.DocId
 import app.oreshkov.delva.DocumentRejectedException
+import app.oreshkov.delva.JsonPath
+import app.oreshkov.delva.JsonPathQuery
 import app.oreshkov.delva.JsonQueryValue
 import app.oreshkov.delva.JsonStore
 import app.oreshkov.delva.KeyValueQuery
@@ -11,6 +14,8 @@ import app.oreshkov.delva.QueryRejectedException
 import app.oreshkov.delva.RejectReason
 import app.oreshkov.delva.ResultMode
 import app.oreshkov.delva.ResultTooLargeException
+import app.oreshkov.delva.ScanPolicy
+import app.oreshkov.delva.SearchOrder
 import app.oreshkov.delva.SearchResult
 import app.oreshkov.delva.StoreClosedException
 import app.oreshkov.delva.StoreOptions
@@ -188,6 +193,34 @@ class EngineTest {
             store.insert("""{"k":0}""")
             assertEquals(1, store.search(query("k", JsonQueryValue.Json("0e3000000000"))).all().size)
             assertEquals(1, store.search(query("k", JsonQueryValue.Num(BigDecimal("-0.000")))).all().size)
+        }
+    }
+
+    @Test
+    fun `a document string with an unpaired surrogate is rejected at the surrogate's UTF-8 offset`() {
+        engine().use { store ->
+            for ((json, offset) in listOf(
+                "{\"k\":\"\uD800\"}" to 6L,
+                "{\"é\":1}\uDC00" to 8L,
+                "{\"\uD83D\uDE00\":\"x\uDBFF\"}" to 10L,
+            )) {
+                val e = assertFailsWith<DocumentRejectedException>(json) { store.insert(json) }
+                assertEquals(RejectReason.INVALID_UTF8, e.reason, json)
+                assertEquals(offset, e.byteOffset, json)
+            }
+        }
+    }
+
+    @Test
+    fun `a cursor naming the largest docId resumes a whole-document search past every document`() {
+        engine().use { store ->
+            repeat(3) { store.insert("""{"k":1}""") }
+            val byValue = query("k", JsonQueryValue.Num(1), ResultMode.WHOLE_DOCUMENT, limit = 1)
+            val byPath = JsonPathQuery(JsonPath.compile("$"), ResultMode.WHOLE_DOCUMENT, limit = 1, scan = ScanPolicy.ALLOW_SCAN)
+            val real = store.search(byValue).use { it.nextPage()!!.cursor!! }
+            val forged = Cursor(DocId(Long.MAX_VALUE), 0, real.snapshotLsn, real.lateCommitBound, SearchOrder.ASCENDING)
+            assertEquals(emptyList<Triple<Long, Long, String>>(), store.search(byValue.copy(after = forged)).all())
+            assertEquals(emptyList<Triple<Long, Long, String>>(), store.search(byPath.copy(after = forged)).all())
         }
     }
 

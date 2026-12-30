@@ -190,14 +190,22 @@ internal class EmbeddedStoreBackend(
             val kept = nodes.take(limit)
             val keyPath = store.creationOptions.documentKey?.let(JsonPath::compile)
             val keys = HashMap<Long, String?>()
-            val hits = kept.map { node ->
+            val hits = kept.mapNotNull { node ->
                 ensureActive()
-                val key = keyPath?.let { path -> keys.getOrPut(node.docId.raw) { store.documentKey(node.docId, path) } }
-                val (preview, cut) = store.select(node, ROOT).use { result ->
-                    val selected: SelectedNode = result.iterator().next()
-                    preview { out -> selected.writeJsonTo(out, JsonFormat.COMPACT) }
+                // Each read takes a snapshot of its own, and a read of the store on another tab can refresh it between
+                // them, past a deletion of the object's document, or a reset that gave its id to another document.
+                try {
+                    val key = keyPath?.let { path -> keys.getOrPut(node.docId.raw) { store.documentKey(node.docId, path) } }
+                    val (preview, cut) = store.select(node, ROOT).use { result ->
+                        val selected: SelectedNode = result.iterator().next()
+                        preview { out -> selected.writeJsonTo(out, JsonFormat.COMPACT) }
+                    }
+                    StoreHit(node.docId.raw, node.nodePre, key, store.pathOf(node), preview, cut, encodedSize = null)
+                } catch (_: DocumentNotFoundException) {
+                    null
+                } catch (_: IllegalArgumentException) {
+                    null
                 }
-                StoreHit(node.docId.raw, node.nodePre, key, store.pathOf(node), preview, cut, encodedSize = null)
             }
             HitPage(hits, if (nodes.size > limit) kept.last().let { "${it.docId.raw}:${it.nodePre}" } else null)
         }

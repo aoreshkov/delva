@@ -18,6 +18,8 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
   fails with it alone, where it threw a raw `IOException`.
 - The constructors of what a store returns, such as `SearchPage`, `QueryPlan` and `StoreInfo`, are public with an opt-in
   to `DelvaImplementationApi`, so a test's fake store can return them.
+- `CreationOptions` has a constructor without arguments, as `StoreOptions` has, so Java gets the defaults without
+  spelling each one out.
 
 ### Changed
 
@@ -33,6 +35,10 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
 - Inserts that read a slow stream no longer hold up a store's other suspending calls.
 - Inserts with many type assignments take less time, and wide objects, comparisons and long posting lists less memory;
   an idle store gives back what its largest insert, delete or type assignment took.
+- A descending search reads its type and document-key index segments about as fast as an ascending one, a read of a
+  cached fragment allocates nothing, and a long string is split into fragments in linear time at any fragment size.
+- A document or comparison operand given as a `String` with an unpaired surrogate is rejected with the offset the
+  surrogate would take in its UTF-8 ([SPEC.md §1.2](project/SPEC.md#12-rejection)), where it had none.
 
 ### Fixed
 
@@ -63,6 +69,16 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
 - A repeated member that is the document key is rejected as `DUPLICATE_KEY` in documents of any size.
 - `delva-cli`: `insert` reports a file it can't read to the end and goes on with the others; `info` counts the size of a
   store behind a symbolic link, and past files that vanish meanwhile; and searches stop once nobody reads their output.
+- `verify` on a store closed while it runs throws `StoreClosedException`, rather than reporting every file it had left
+  to read as damaged.
+- A store whose start fails after recovery, as when a thread can't be created, stops what it started and closes its
+  files before it releases its lock.
+- A hit of a result that was never closed keeps the result's files open while it is read, which the result's garbage
+  collection could close under it.
+- A whole-document search resumed with a cursor naming the largest possible docId returns nothing, rather than starting
+  again from the first document.
+- `delva-cli`: `get --compact --max-levels` is a usage error, as `--compact --line-width` is, rather than ignoring
+  `--compact`.
 
 ### Security
 
@@ -73,6 +89,8 @@ on-disk format incompatibly; see [Compatibility](project/GUIDE.md#compatibility)
 - Damaged or crafted store files no longer make opening, `verify` or a search run without end, or a recovery create a
   huge file.
 - The temporary files of a secondary, which hold parts of the JSON it compares, are readable by their owner only.
+- A crafted posting list whose block holds more groups than a store ever writes is rejected as corrupt, rather than
+  making a descending search buffer all of them until it runs out of memory.
 
 ## [0.5.0] - 2026-12-03
 

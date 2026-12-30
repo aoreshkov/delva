@@ -310,9 +310,11 @@ public abstract interface class app/oreshkov/clikit/InputSource : app/oreshkov/c
 
 public final class app/oreshkov/clikit/InputSource$File : app/oreshkov/clikit/InputSource {
 	public fun <init> (Ljava/nio/file/Path;)V
+	public fun equals (Ljava/lang/Object;)Z
 	public fun getName ()Ljava/lang/String;
 	public final fun getPath ()Ljava/nio/file/Path;
 	public fun getReadsStandardInput ()Z
+	public fun hashCode ()I
 	public fun open (Lapp/oreshkov/clikit/TerminalIo;)Ljava/io/InputStream;
 	public fun toString ()Ljava/lang/String;
 }
@@ -553,7 +555,6 @@ public final class app/oreshkov/clikit/ProgramMainKt {
 }
 
 public final class app/oreshkov/clikit/Progress {
-	public static final field Companion Lapp/oreshkov/clikit/Progress$Companion;
 	public fun <init> (Lapp/oreshkov/clikit/TerminalIo;Ljava/lang/String;Ljava/lang/Long;ZLkotlin/time/TimeSource;)V
 	public synthetic fun <init> (Lapp/oreshkov/clikit/TerminalIo;Ljava/lang/String;Ljava/lang/Long;ZLkotlin/time/TimeSource;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun finish (Ljava/lang/String;)V
@@ -562,9 +563,6 @@ public final class app/oreshkov/clikit/Progress {
 	public static synthetic fun step$default (Lapp/oreshkov/clikit/Progress;Ljava/lang/String;ILjava/lang/Object;)V
 	public final fun update (JLjava/lang/Long;Ljava/lang/String;)V
 	public static synthetic fun update$default (Lapp/oreshkov/clikit/Progress;JLjava/lang/Long;Ljava/lang/String;ILjava/lang/Object;)V
-}
-
-public final class app/oreshkov/clikit/Progress$Companion {
 }
 
 public abstract interface class app/oreshkov/clikit/ReadsStandardInput {
@@ -679,11 +677,13 @@ public final class app/oreshkov/clikit/Styler$Companion {
 public final class app/oreshkov/clikit/SystemTerminalIo : app/oreshkov/clikit/BinaryPayload, app/oreshkov/clikit/InterruptRegistry, app/oreshkov/clikit/TerminalIo {
 	public static final field Companion Lapp/oreshkov/clikit/SystemTerminalIo$Companion;
 	public fun <init> ()V
-	public fun <init> (ZILapp/oreshkov/clikit/Styler;Lapp/oreshkov/clikit/BorderStyle;Ljava/io/PrintStream;Ljava/io/PrintStream;Z)V
-	public synthetic fun <init> (ZILapp/oreshkov/clikit/Styler;Lapp/oreshkov/clikit/BorderStyle;Ljava/io/PrintStream;Ljava/io/PrintStream;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (ZILapp/oreshkov/clikit/Styler;Lapp/oreshkov/clikit/BorderStyle;Ljava/io/PrintStream;Ljava/io/PrintStream;ZZLapp/oreshkov/clikit/Styler;)V
+	public synthetic fun <init> (ZILapp/oreshkov/clikit/Styler;Lapp/oreshkov/clikit/BorderStyle;Ljava/io/PrintStream;Ljava/io/PrintStream;ZZLapp/oreshkov/clikit/Styler;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun err (Ljava/lang/String;)V
 	public fun flush ()V
 	public fun getBorderStyle ()Lapp/oreshkov/clikit/BorderStyle;
+	public fun getErrInteractive ()Z
+	public fun getErrStyler ()Lapp/oreshkov/clikit/Styler;
 	public fun getEscapesInterpreted ()Z
 	public fun getInteractive ()Z
 	public fun getPayload ()Ljava/io/OutputStream;
@@ -722,6 +722,8 @@ public abstract interface class app/oreshkov/clikit/TerminalIo {
 	public static synthetic fun errLine$default (Lapp/oreshkov/clikit/TerminalIo;Ljava/lang/String;ILjava/lang/Object;)V
 	public fun flush ()V
 	public abstract fun getBorderStyle ()Lapp/oreshkov/clikit/BorderStyle;
+	public fun getErrInteractive ()Z
+	public fun getErrStyler ()Lapp/oreshkov/clikit/Styler;
 	public fun getEscapesInterpreted ()Z
 	public abstract fun getInteractive ()Z
 	public abstract fun getStyler ()Lapp/oreshkov/clikit/Styler;
@@ -779,6 +781,7 @@ public final class app/oreshkov/clikit/Tty {
 	public static final field INSTANCE Lapp/oreshkov/clikit/Tty;
 	public final fun getBorderStyle ()Lapp/oreshkov/clikit/BorderStyle;
 	public final fun getCharset ()Ljava/nio/charset/Charset;
+	public final fun getErrInteractive ()Z
 	public final fun getInteractive ()Z
 	public final fun getWidth ()I
 	public final fun readLine (Ljava/lang/String;)Ljava/lang/String;

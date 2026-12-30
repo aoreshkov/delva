@@ -36,7 +36,8 @@ public class JsonPath internal constructor(
         /**
          * Parses and type-checks [text]. Every syntax and type error is found here and throws [InvalidJsonPathException]
          * naming the character offset, as does a query beyond the limits of SPEC.md §10.1. Evaluating a compiled query
-         * fails only at the bounds SPEC.md §10.2 sets on `match` and `search`, with [QueryLimitException].
+         * fails only at the bounds SPEC.md §10.2 sets, on `match` and `search` and on the nodes a filter visits, with
+         * [QueryLimitException].
          *
          * What is valid but can't be what was meant doesn't fail; the query's [warnings] say what it is.
          */

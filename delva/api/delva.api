@@ -110,6 +110,7 @@ public final class app/oreshkov/delva/CreationOptions {
 	public static final field MAX_DOCUMENT_KEY_BYTES I
 	public static final field MAX_FRAGMENT_BYTES I
 	public static final field MIN_FRAGMENT_BYTES I
+	public fun <init> ()V
 	public fun <init> (IZLjava/util/Set;Ljava/util/Set;IILapp/oreshkov/delva/Normalization;Ljava/lang/String;)V
 	public synthetic fun <init> (IZLjava/util/Set;Ljava/util/Set;IILapp/oreshkov/delva/Normalization;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun copy (IZLjava/util/Set;Ljava/util/Set;IILapp/oreshkov/delva/Normalization;Ljava/lang/String;)Lapp/oreshkov/delva/CreationOptions;

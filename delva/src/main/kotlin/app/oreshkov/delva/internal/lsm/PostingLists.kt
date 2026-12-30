@@ -292,6 +292,7 @@ internal class PostingListCursor {
     private var blockLastDocId = 0L
     private var entriesStart = 0L
     private var previousDocId = 0L
+    private var groupsInBlock = 0
 
     val docFreq: Long get() = layout.docFreq
     val postingCount: Long get() = layout.postingCount
@@ -366,10 +367,15 @@ internal class PostingListCursor {
         blockLastDocId = layout.lastDocId(b)
         input.position = layout.start(b)
         if (input.position >= blockEnd) input.corrupt("empty posting block $b")
+        groupsInBlock = 0
         readGroup()
     }
 
     private fun readGroup() {
+        // As ReversePostingListCursor does, which has to buffer a block's groups.
+        if (++groupsInBlock > PostingListWriter.GROUPS_PER_BLOCK) {
+            input.corrupt("posting block $block has more than ${PostingListWriter.GROUPS_PER_BLOCK} groups")
+        }
         val delta = input.readVarLong()
         if (delta < 0 || previousDocId > Long.MAX_VALUE - 1 - delta) input.corrupt("docId delta $delta")
         val id = previousDocId + delta
@@ -399,10 +405,10 @@ internal class ReversePostingListCursor {
     private var block = 0
     private var count = 0
     private var at = 0
-    private var docIds = LongArray(GROUPS)
-    private var starts = LongArray(GROUPS)
-    private var lengths = IntArray(GROUPS)
-    private var occurrenceCounts = IntArray(GROUPS)
+    private val docIds = LongArray(GROUPS)
+    private val starts = LongArray(GROUPS)
+    private val lengths = IntArray(GROUPS)
+    private val occurrenceCounts = IntArray(GROUPS)
 
     val docFreq: Long get() = layout.docFreq
     val postingCount: Long get() = layout.postingCount
@@ -486,7 +492,9 @@ internal class ReversePostingListCursor {
             val bytes = input.readVarInt()
             val start = input.position
             if (occurrences < 1 || bytes < 3L * occurrences || bytes > end - start) input.corrupt("group of $occurrences postings in $bytes bytes")
-            if (n == docIds.size) grow()
+            // The writer ends a block at GROUPS, so a longer one is damage, and buffering it would let a crafted list
+            // take memory in proportion to its size.
+            if (n == GROUPS) input.corrupt("posting block $b has more than $GROUPS groups")
             docIds[n] = id
             starts[n] = start
             lengths[n] = bytes
@@ -499,14 +507,6 @@ internal class ReversePostingListCursor {
         block = b
         count = n
         at = n - 1
-    }
-
-    private fun grow() {
-        val size = docIds.size * 2
-        docIds = docIds.copyOf(size)
-        starts = starts.copyOf(size)
-        lengths = lengths.copyOf(size)
-        occurrenceCounts = occurrenceCounts.copyOf(size)
     }
 
     private companion object {

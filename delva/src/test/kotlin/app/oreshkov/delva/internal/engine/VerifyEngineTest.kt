@@ -5,6 +5,7 @@ import app.oreshkov.delva.CreationOptions
 import app.oreshkov.delva.DocId
 import app.oreshkov.delva.DocumentRejectedException
 import app.oreshkov.delva.Durability
+import app.oreshkov.delva.StoreClosedException
 import app.oreshkov.delva.StoreOptions
 import app.oreshkov.delva.VerifyIssueKind
 import app.oreshkov.delva.VerifyPhase
@@ -432,6 +433,23 @@ class VerifyEngineTest {
             // The store is untouched by the abandoned scrub.
             assertTrue(store.verify().intact)
         }
+    }
+
+    @Test
+    fun `a store closed while verify runs makes it throw, not report the files it could no longer read`() {
+        val fs = SimulatedFileSystemIo()
+        val store = Engine.open(dir, options(), fs)
+        repeat(10) { store.insert(doc(it)) }
+        var closed = false
+        assertFailsWith<StoreClosedException> {
+            store.verify { _, _, _ ->
+                if (!closed) {
+                    closed = true
+                    store.close()
+                }
+            }
+        }
+        assertTrue(closed)
     }
 
     @Test

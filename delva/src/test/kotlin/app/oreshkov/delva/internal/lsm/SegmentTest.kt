@@ -128,6 +128,35 @@ class SegmentTest {
     }
 
     @Test
+    fun `a cursor steps back through a segment like a sorted map, and forward again from where it stopped`() {
+        forAll("segment walked back", segmentCases, iterations = 150, maxSize = 200) { (entries, blockBytes) ->
+            open(writeSegment(entries, blockBytes)).use { reader ->
+                val keys = entries.keys.toList()
+                val random = Random(entries.size + blockBytes)
+                repeat(20) {
+                    val target = ByteArray(random.nextInt(0, 10)) { random.nextInt(256).toByte() }
+                    val cursor = reader.cursor()
+                    var at = keys.indexOfLast { Arrays.compareUnsigned(it, target) <= 0 }
+                    assertEquals(at >= 0, cursor.seekFloor(target))
+                    // Back a while, then forward a step now and then, which has to continue after the entry stepped to.
+                    while (at >= 0) {
+                        assertContentEquals(keys[at], key(cursor))
+                        assertContentEquals(entries[keys[at]], value(cursor))
+                        if (random.nextInt(8) == 0 && at + 1 < keys.size) {
+                            assertTrue(cursor.next())
+                            at++
+                        } else {
+                            assertEquals(at > 0, cursor.previous())
+                            at--
+                        }
+                    }
+                    assertFalse(cursor.previous())
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a cursor that reads ahead moves and seeks like one that doesn't`() {
         forAll("read-ahead cursor", segmentCases, iterations = 100, maxSize = 200) { (entries, blockBytes) ->
             val path = writeSegment(entries, blockBytes)

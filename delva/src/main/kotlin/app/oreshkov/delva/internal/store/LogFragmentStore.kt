@@ -1,7 +1,6 @@
 package app.oreshkov.delva.internal.store
 
 import app.oreshkov.delva.CorruptionException
-import app.oreshkov.delva.internal.bytes.ByteReader
 import app.oreshkov.delva.internal.bytes.Crc32c
 import app.oreshkov.delva.internal.bytes.LittleEndian
 import app.oreshkov.delva.internal.compress.FragmentCodecs
@@ -52,14 +51,14 @@ internal class LogFragmentStore(
     }
 
     private fun read(entry: FragmentEntry, into: FragmentView) {
-        val fileNo = fileNoOf(entry.location)
-        val offset = offsetOf(entry.location)
-        val source = "lane file $fileNo@$offset"
         val cached = cache.get(entry.location)
         if (cached != null && cached.size == entry.payloadOffset + entry.rawLength) {
-            decode(entry, cached, into, source)
+            decode(entry, cached, into)
             return
         }
+        val fileNo = fileNoOf(entry.location)
+        val offset = offsetOf(entry.location)
+        val source = sourceOf(entry)
         // The length comes from an index file: no record is shorter than its header or longer than the largest fragment.
         if (entry.length < LogFormat.RECORD_HEADER_BYTES || entry.length > LogFormat.RECORD_HEADER_BYTES + maxRawLength) {
             throw CorruptionException(source, "fragment (${entry.docId}, ${entry.pre}, ${entry.kind}, ${entry.seq}) is indexed with ${entry.length} record bytes")
@@ -76,10 +75,12 @@ internal class LogFragmentStore(
         ) {
             throw CorruptionException(source, "fragment record of fragment (${entry.docId}, ${entry.pre}, ${entry.kind}, ${entry.seq}) is damaged")
         }
-        decode(entry, bytes, into, source)
+        decode(entry, bytes, into)
         val image = if (into.compressed) inflated(entry, bytes, into, source) else bytes
         cache.put(entry.location, image)
     }
+
+    private fun sourceOf(entry: FragmentEntry): String = "lane file ${fileNoOf(entry.location)}@${offsetOf(entry.location)}"
 
     /** Inflates the record [into] was decoded from into the image of a NONE record and points [into] at it. */
     private fun inflated(entry: FragmentEntry, bytes: ByteArray, into: FragmentView, source: String): ByteArray {
@@ -90,22 +91,33 @@ internal class LogFragmentStore(
         image[codec + 1] = 0
         image[codec + 2] = 0
         codecs.inflate(into.codecId, into.dictId, bytes, into.payloadOffset, into.payloadLength, image, entry.payloadOffset, into.rawLength, source)
-        decode(entry, image, into, source)
+        decode(entry, image, into)
         return image
     }
 
-    /** Decodes a record or a cached image (whose frame header may describe the stored record instead). */
-    private fun decode(entry: FragmentEntry, bytes: ByteArray, into: FragmentView, source: String) {
-        FragmentRecords.decode(bytes, LogFormat.RECORD_HEADER_BYTES, bytes.size - LogFormat.RECORD_HEADER_BYTES, ByteReader(bytes), into, source, maxRawLength)
-        if (into.docId != entry.docId || into.pre != entry.pre || into.kind != entry.kind || into.seq != entry.seq || into.payloadOffset != entry.payloadOffset ||
-            into.rawLength != entry.rawLength
-        ) {
-            throw CorruptionException(source, "holds fragment (${into.docId}, ${into.pre}, ${into.kind}, ${into.seq}), index says (${entry.docId}, ${entry.pre}, ${entry.kind}, ${entry.seq})")
+    /**
+     * Decodes a record or a cached image (whose frame header may describe the stored record instead), with the view's
+     * own reader. The record's location is spelled out only for an error: a read from the cache allocates nothing.
+     */
+    private fun decode(entry: FragmentEntry, bytes: ByteArray, into: FragmentView) {
+        try {
+            FragmentRecords.decode(bytes, LogFormat.RECORD_HEADER_BYTES, bytes.size - LogFormat.RECORD_HEADER_BYTES, into.reader, into, UNNAMED, maxRawLength)
+            if (into.docId != entry.docId || into.pre != entry.pre || into.kind != entry.kind || into.seq != entry.seq || into.payloadOffset != entry.payloadOffset ||
+                into.rawLength != entry.rawLength
+            ) {
+                throw CorruptionException(UNNAMED, "holds fragment (${into.docId}, ${into.pre}, ${into.kind}, ${into.seq}), index says (${entry.docId}, ${entry.pre}, ${entry.kind}, ${entry.seq})")
+            }
+        } catch (e: CorruptionException) {
+            if (!e.location.startsWith(UNNAMED)) throw e
+            throw CorruptionException(sourceOf(entry) + e.location.substring(UNNAMED.length), e.detail, e.cause).also { it.stackTrace = e.stackTrace }
         }
     }
 
     companion object {
         private const val OFFSET_BITS = 40
+
+        /** The location a decode names in its errors, which [decode] replaces with the record's. */
+        private const val UNNAMED = "\u0000fragment record"
 
         /** Packs a lane file position into [FragmentEntry.location]. */
         fun location(fileNo: Long, offset: Long): Long {

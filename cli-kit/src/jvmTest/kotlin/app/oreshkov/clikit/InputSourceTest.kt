@@ -14,6 +14,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class InputSourceTest {
@@ -68,7 +69,9 @@ class InputSourceTest {
         assertEquals(InlineOrFile.Inline("@home"), inline("@@home"))
         assertEquals(InlineOrFile.Inline(""), inline(""))
         assertEquals(InlineOrFile.FromInput(InputSource.Stdin), inline("@-"))
-        assertEquals(Path.of("body.json"), ((inline("@body.json") as InlineOrFile.FromInput).source as InputSource.File).path)
+        assertEquals(InlineOrFile.FromInput(InputSource.File(Path.of("body.json"))), inline("@body.json"))
+        assertEquals(InputSource.File(Path.of("a")).hashCode(), InputSource.File(Path.of("a")).hashCode())
+        assertNotEquals<InputSource>(InputSource.File(Path.of("a")), InputSource.File(Path.of("b")))
         val refused = Converters.inlineOrFile.convert("@")
         assertIs<ConversionResult.Invalid>(refused)
         assertContains(refused.reason, "names no file")

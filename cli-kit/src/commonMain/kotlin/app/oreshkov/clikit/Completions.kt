@@ -269,11 +269,11 @@ public class CompletionGenerator(private val programName: String? = null) {
             // Any of the ways to type the place: `__demo_at session list; or __demo_at session ls`.
             val condition = place.words.joinToString("; or ", "'", "'") { words -> if (words.isEmpty()) at else "$at $words" }
             place.commands.forEach {
-                appendLine("complete -c $program -n $condition -a '${it.name}' -d '${HelpText.summary(it.help).escapeForShell()}'")
+                appendLine("complete -c $program -n $condition -a '${it.name}' -d '${HelpText.summary(it.help).escapeForFish()}'")
             }
             val argumentChoices = tree.argumentChoices(place.command)
             if (argumentChoices.isNotEmpty()) {
-                val words = argumentChoices.joinToString(" ") { it.escapeForShell() }
+                val words = argumentChoices.joinToString(" ") { it.escapeForFish() }
                 appendLine("complete -c $program -n $condition -a '$words'")
             }
             tree.options(place.command).forEach { option ->
@@ -281,12 +281,12 @@ public class CompletionGenerator(private val programName: String? = null) {
                 // -x: a value from the listed choices only; -r -F: a value, completed as a file name.
                 val value = when {
                     !option.takesValue -> ""
-                    option.choices.isNotEmpty() -> " -x -a '${option.choices.joinToString(" ") { it.escapeForShell() }}'"
+                    option.choices.isNotEmpty() -> " -x -a '${option.choices.joinToString(" ") { it.escapeForFish() }}'"
                     else -> " -r -F"
                 }
                 appendLine(
                     "complete -c $program -n $condition -l ${option.long.removePrefix("--")}" +
-                        "$short$value -d '${HelpText.summary(option.help).escapeForShell()}'",
+                        "$short$value -d '${HelpText.summary(option.help).escapeForFish()}'",
                 )
             }
         }
@@ -338,6 +338,9 @@ public class CompletionGenerator(private val programName: String? = null) {
     private fun Place.pattern(): String = words.joinToString("|") { "\"${it.escapeForDoubleQuotes()}\"" }
 
     private fun String.escapeForShell(): String = replace("'", "'\\''")
+
+    /** fish reads `\\` and `\'` as escapes even inside single quotes, so a trailing `\` would leave the quote open. */
+    private fun String.escapeForFish(): String = replace("\\", "\\\\").replace("'", "\\'")
 
     private fun String.escapeForZsh(): String = replace("'", "'\\''").replace(":", "\\:")
 
